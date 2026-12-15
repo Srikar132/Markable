@@ -1,50 +1,33 @@
-# React + TypeScript + Vite
+# Markable
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Markable is a focused Markdown editor with a live preview, read-only sharing, and PDF export.
 
-Currently, two official plugins are available:
+## Routes
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react/README.md) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+- `/` — product landing page
+- `/editor` — Markdown workspace
+- `/share/:id` — read-only rendered document
 
-## Expanding the ESLint configuration
+The client currently stores drafts in browser `localStorage`. Share IDs are URL-safe Base64-encoded Markdown, so they work without a server but are long and are not private or encrypted. The app also continues to open legacy `/#share=...` links.
 
-If you are developing a production application, we recommend updating the configuration to enable type aware lint rules:
+Configure the production host to serve `index.html` for `/editor` and `/share/*` so client-side routes load on direct visits.
 
-- Configure the top-level `parserOptions` property like this:
+## Development
 
-```js
-export default tseslint.config({
-  languageOptions: {
-    // other options...
-    parserOptions: {
-      project: ['./tsconfig.node.json', './tsconfig.app.json'],
-      tsconfigRootDir: import.meta.dirname,
-    },
-  },
-})
+```bash
+npm ci
+npm run dev
+npm run build
+npm run lint
 ```
 
-- Replace `tseslint.configs.recommended` to `tseslint.configs.recommendedTypeChecked` or `tseslint.configs.strictTypeChecked`
-- Optionally add `...tseslint.configs.stylisticTypeChecked`
-- Install [eslint-plugin-react](https://github.com/jsx-eslint/eslint-plugin-react) and update the config:
+## Future share service
 
-```js
-// eslint.config.js
-import react from 'eslint-plugin-react'
+For short, durable share links, add a small same-origin API backed by managed Postgres (for example, Supabase):
 
-export default tseslint.config({
-  // Set the react version
-  settings: { react: { version: '18.3' } },
-  plugins: {
-    // Add the react plugin
-    react,
-  },
-  rules: {
-    // other rules...
-    // Enable its recommended rules
-    ...react.configs.recommended.rules,
-    ...react.configs['jsx-runtime'].rules,
-  },
-})
-```
+- `POST /api/shares` validates and stores the Markdown, then returns a random opaque ID.
+- `GET /api/shares/:id` returns the document for the read-only `/share/:id` page.
+- Render `/share/:id` on the server or at the edge with document-specific Open Graph metadata so messaging apps can show accurate link previews.
+- Add size limits, rate limits, and optional expiry or deletion as needed.
+
+Keep database credentials server-side. The current Base64 URL format is an implementation detail and should not be treated as encryption or access control.

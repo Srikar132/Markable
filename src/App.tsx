@@ -1,25 +1,61 @@
 import { useRef, useState } from "react";
 import Editor from "./components/Editor";
 import Header from "./components/Header";
+import LandingPage from "./components/LandingPage";
 import Preview from "./components/Preview";
 import { markDownGuide } from "./lib/utils";
 
-const readSharedMarkdown = () => {
-  const params = new URLSearchParams(window.location.hash.slice(1));
-  if (!params.has("share")) return { isShared: false, markdown: null };
+type SharedDocument = { isShared: boolean; markdown: string | null };
 
+const decodeSharedMarkdown = (encoded: string): string | null => {
   try {
-    const encoded = (params.get("share") ?? "").replace(/-/g, "+").replace(/_/g, "/");
-    const binary = atob(encoded.padEnd(Math.ceil(encoded.length / 4) * 4, "="));
+    const base64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
+    const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="));
     const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-    return { isShared: true, markdown: new TextDecoder().decode(bytes) };
+    return new TextDecoder().decode(bytes);
   } catch {
-    return { isShared: true, markdown: null };
+    return null;
   }
 };
 
 const App = () => {
-  const [sharedDocument] = useState(readSharedMarkdown);
+  const { pathname, hash } = window.location;
+  const shareMatch = pathname.match(/^\/share\/([^/]+)\/?$/);
+  const legacyShare = new URLSearchParams(hash.slice(1)).get("share");
+
+  if (shareMatch || legacyShare !== null) {
+    const encoded = shareMatch ? shareMatch[1] : legacyShare;
+    return (
+      <EditorWorkspace
+        sharedDocument={{
+          isShared: true,
+          markdown: encoded === null ? null : decodeSharedMarkdown(encoded),
+        }}
+      />
+    );
+  }
+
+  if (pathname === "/") return <LandingPage />;
+  if (pathname === "/editor" || pathname === "/editor/") {
+    return <EditorWorkspace sharedDocument={{ isShared: false, markdown: null }} />;
+  }
+
+  return (
+    <main className="flex min-h-screen flex-col items-center justify-center gap-5 bg-background px-6 text-center text-foreground">
+      <img src="/markable.svg" alt="" className="h-10 w-10" />
+      <h1 className="text-2xl font-semibold">This page doesn’t exist.</h1>
+      <p className="max-w-md text-sm text-muted-foreground">
+        The link may be incorrect, or the page may have moved.
+      </p>
+      <div className="flex gap-3">
+        <a href="/" className="border border-border px-4 py-2 text-sm hover:bg-accent">Home</a>
+        <a href="/editor" className="bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/85">Open editor</a>
+      </div>
+    </main>
+  );
+};
+
+const EditorWorkspace = ({ sharedDocument }: { sharedDocument: SharedDocument }) => {
   const [markdown, setMarkdown] = useState<string>(() => {
     if (sharedDocument.isShared) return sharedDocument.markdown ?? "";
     return localStorage.getItem("MARKDOWN") ?? markDownGuide;
@@ -49,8 +85,7 @@ const App = () => {
     }
 
     const encoded = btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-    const url = new URL(window.location.href);
-    url.hash = `share=${encoded}`;
+    const url = new URL(`/share/${encoded}`, window.location.origin);
     setShareUrl(url.toString());
   };
 

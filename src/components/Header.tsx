@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { faFile, faTrash, faFilePdf, faSave, faSpinner, faShareNodes } from "@fortawesome/free-solid-svg-icons";
+import { faTrash, faFilePdf, faSave, faSpinner, faShareNodes } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { Button } from "@/components/ui/button";
 import {
@@ -61,10 +61,8 @@ const Header = ({
     return (
       <header className="shrink-0 border-b border-border bg-background">
         <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded bg-primary">
-              <FontAwesomeIcon icon={faFile} className="text-sm text-primary-foreground" />
-            </div>
+          <a href="/" className="flex items-center gap-2.5" aria-label="Markable home">
+            <img src="/markable.svg" alt="" className="h-8 w-8" />
             <div>
               <p className="text-base font-semibold leading-none tracking-tight text-foreground sm:text-lg">
                 Markable
@@ -73,7 +71,7 @@ const Header = ({
                 Shared preview · Read only
               </p>
             </div>
-          </div>
+          </a>
           <span className="border border-border px-2.5 py-1 text-xs text-muted-foreground">
             View only
           </span>
@@ -87,10 +85,8 @@ const Header = ({
       <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
 
         {/* Brand */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          <div className="flex h-8 w-8 items-center justify-center rounded bg-primary">
-            <FontAwesomeIcon icon={faFile} className="text-sm text-primary-foreground" />
-          </div>
+        <a href="/" className="flex shrink-0 items-center gap-2.5" aria-label="Markable home">
+          <img src="/markable.svg" alt="" className="h-8 w-8" />
           <div>
             <p className="text-base font-semibold leading-none tracking-tight text-foreground sm:text-lg">
               Markable
@@ -99,7 +95,7 @@ const Header = ({
               Markdown workspace
             </p>
           </div>
-        </div>
+        </a>
 
         {/* Filename input + export */}
         <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5 sm:gap-2">
