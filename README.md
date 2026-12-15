@@ -10,7 +10,7 @@ Markable is a focused Markdown editor with a live preview, read-only sharing, an
 
 React Router handles client-side routes. `vercel.json` rewrites direct requests to the SPA entry point so `/editor` and `/share/:id` work when opened directly or refreshed.
 
-Drafts are saved in browser `localStorage`. Share links use random UUIDs backed by the Express API and filesystem storage; the database files must be kept on persistent storage and included in backups. Legacy Base64 share links are no longer supported.
+Drafts are saved in browser `localStorage`. Share links use random UUIDs backed by the Express API and MongoDB; shares are deleted automatically 24 hours after creation (TTL index). Legacy Base64 share links are no longer supported.
 
 ## Development
 
@@ -33,7 +33,7 @@ Vite proxies `/api` to `http://127.0.0.1:3001`. Set `SHARE_API_PROXY_TARGET` to 
 
 ## Share API on EC2
 
-The TypeScript/Express API is under `server/`. It binds to `127.0.0.1:3001` by default, stores each share as a JSON file in its data directory, and exposes:
+The TypeScript/Express API is under `server/`. It binds to `127.0.0.1:3001` by default, stores each share in MongoDB (`MONGODB_URI`, database `markable`) with a 24-hour TTL, and exposes:
 
 - `GET /api/health`
 - `POST /api/shares` — validates and stores Markdown, returning a random UUID.
@@ -60,8 +60,8 @@ cd Markable
 git sparse-checkout init --cone
 git sparse-checkout set server
 sudo useradd --system --home /opt/markable-share-api --shell /usr/sbin/nologin markable
-sudo mkdir -p /opt/markable-share-api /var/lib/markable-shares
-sudo chown -R markable:markable /opt/markable-share-api /var/lib/markable-shares
+sudo mkdir -p /opt/markable-share-api
+sudo chown -R markable:markable /opt/markable-share-api
 sudo install -m 0644 server/deploy/markable-share-api.service /etc/systemd/system/markable-share-api.service
 printf 'WEB_ORIGIN=https://your-site.example\n' | sudo tee /etc/markable-share-api.env
 sudo chmod 0640 /etc/markable-share-api.env
@@ -95,7 +95,7 @@ The sample proxies `/api/` to `http://127.0.0.1:3001/api/` and applies basic req
 
 Set `VITE_SHARE_API_URL=https://api.example.com/api` in the Vercel project's production environment and redeploy the frontend. Set `WEB_ORIGIN=https://your-site.example` in `/etc/markable-share-api.env` to the exact frontend origin.
 
-The systemd service uses `/usr/bin/node`; if `command -v node` reports a different path, update `ExecStart` in `server/deploy/markable-share-api.service` before installing it. Use a persistent EBS volume for `/var/lib/markable-shares` and configure backups.
+The systemd service uses `/usr/bin/node`; if `command -v node` reports a different path, update `ExecStart` in `server/deploy/markable-share-api.service` before installing it. Start MongoDB with `server/deploy/docker-compose.mongo.yml` (create `.env` next to it with `MONGO_INITDB_ROOT_USERNAME` and `MONGO_INITDB_ROOT_PASSWORD`) and put `MONGODB_URI=mongodb://USER:PASS@127.0.0.1:27017/markable?authSource=admin` in `/etc/markable-share-api.env`.
 
 To run the service manually instead of GitHub Actions, the equivalent commands are:
 
@@ -104,7 +104,7 @@ cd Markable/server
 npm ci
 npm run build
 mkdir -p ./data
-HOST=127.0.0.1 PORT=3001 WEB_ORIGIN=https://your-site.example SHARES_DATA_DIR=./data npm start
+HOST=127.0.0.1 PORT=3001 WEB_ORIGIN=https://your-site.example MONGODB_URI=mongodb://127.0.0.1:27017/markable npm start
 ```
 
-`npm start` stays in the foreground. The file store keeps the initial service simple for a single EC2 instance. If you later need multiple API instances, expiry/deletion controls, or richer sharing features, replace the storage layer with managed Postgres (such as Supabase or RDS) while keeping the API routes stable. For document-specific social link previews, render `/share/:id` with server/edge-generated Open Graph metadata.
+`npm start` stays in the foreground. Expiry is handled by a MongoDB TTL index on `createdAt` (24 hours); the `GET` route also hides expired documents because the TTL sweep runs about once a minute. For document-specific social link previews, render `/share/:id` with server/edge-generated Open Graph metadata.

@@ -1,0 +1,18 @@
+services:
+  mongo:
+    image: mongo:7
+    container_name: markable-mongo
+    restart: unless-stopped
+    env_file: .env
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.25", "--bind_ip_all"]
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - markable_mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+volumes:
+  markable_mongo_data:

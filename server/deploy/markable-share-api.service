@@ -1,6 +1,6 @@
 [Unit]
 Description=Markable share API
-After=network.target
+After=network.target docker.service
 
 [Service]
 Type=simple
@@ -10,7 +10,7 @@ WorkingDirectory=/opt/markable-share-api
 Environment=NODE_ENV=production
 Environment=HOST=127.0.0.1
 Environment=PORT=3001
-Environment=SHARES_DATA_DIR=/var/lib/markable-shares
+Environment=MONGODB_DB=markable
 EnvironmentFile=/etc/markable-share-api.env
 ExecStart=/usr/bin/node /opt/markable-share-api/dist/index.js
 Restart=on-failure
@@ -19,7 +19,6 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/markable-shares
 
 [Install]
 WantedBy=multi-user.target

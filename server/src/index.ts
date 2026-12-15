@@ -1,12 +1,23 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import express, { type ErrorRequestHandler } from "express";
+import { MongoClient } from "mongodb";
+
+interface ShareDocument {
+  _id: string;
+  markdown: string;
+  createdAt: Date;
+}
 
 const app = express();
 const port = Number(process.env.PORT ?? 3001);
 const host = process.env.HOST ?? "127.0.0.1";
-const dataDirectory = resolve(process.env.SHARES_DATA_DIR ?? "./data");
+const mongoUri = process.env.MONGODB_URI;
+if (!mongoUri) {
+  throw new Error("MONGODB_URI must be set.");
+}
+const shareTtlSeconds = 24 * 60 * 60;
+const mongo = new MongoClient(mongoUri);
+const shares = mongo.db(process.env.MONGODB_DB ?? "markable").collection<ShareDocument>("shares");
 const allowedOrigins = new Set(
   (process.env.WEB_ORIGIN ?? "http://localhost:5173")
     .split(",")
@@ -57,11 +68,7 @@ app.post("/api/shares", async (request, response) => {
   }
 
   const id = randomUUID();
-  const destination = resolve(dataDirectory, `${id}.json`);
-  const temporary = resolve(dataDirectory, `.${id}.${randomUUID()}.tmp`);
-  await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
-  await writeFile(temporary, JSON.stringify({ markdown }), { encoding: "utf8", mode: 0o600, flag: "wx" });
-  await rename(temporary, destination);
+  await shares.insertOne({ _id: id, markdown, createdAt: new Date() });
   response.status(201).json({ id });
 });
 
@@ -72,25 +79,16 @@ app.get("/api/shares/:id", async (request, response) => {
     return;
   }
 
-  try {
-    const stored = JSON.parse(await readFile(resolve(dataDirectory, `${id}.json`), "utf8")) as unknown;
-    if (
-      typeof stored !== "object" ||
-      stored === null ||
-      !("markdown" in stored) ||
-      typeof stored.markdown !== "string"
-    ) {
-      throw new Error("Stored share has an invalid shape.");
-    }
-    response.setHeader("Cache-Control", "public, max-age=60");
-    response.json({ markdown: stored.markdown });
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      response.status(404).json({ error: "Shared document not found." });
-      return;
-    }
-    throw error;
+  // The TTL monitor only sweeps about once a minute, so also reject expired documents here.
+  const oldestValid = new Date(Date.now() - shareTtlSeconds * 1000);
+  const stored = await shares.findOne({ _id: id, createdAt: { $gt: oldestValid } });
+  if (!stored) {
+    response.status(404).json({ error: "Shared document not found." });
+    return;
   }
+
+  response.setHeader("Cache-Control", "public, max-age=60");
+  response.json({ markdown: stored.markdown });
 });
 
 app.use((_request, response) => {
@@ -117,6 +115,17 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error("PORT must be an integer between 1 and 65535.");
 }
 
-app.listen(port, host, () => {
+await mongo.connect();
+await shares.createIndex({ createdAt: 1 }, { expireAfterSeconds: shareTtlSeconds });
+
+const server = app.listen(port, host, () => {
   console.log(`Markable share API listening on http://${host}:${port}`);
 });
+
+const shutdown = () => {
+  server.close(() => {
+    void mongo.close().finally(() => process.exit(0));
+  });
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
