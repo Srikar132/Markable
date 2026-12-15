@@ -771,3 +771,61 @@
 
   pre, code { white-space: pre-wrap !important; word-break: break-word !important; }
 }
+
+/* ═══════════════════════════════════════════════════
+   PRINT LAYOUT — "Export" opens the browser print dialog (Save as PDF).
+   Only the rendered preview is printed, in a light theme.
+   ═══════════════════════════════════════════════════ */
+
+@media print {
+  @page { size: A4; margin: 14mm; }
+
+  :root, html, body, #root, .app-shell {
+    background: #ffffff !important;
+    color-scheme: light;
+  }
+  html, body, #root { height: auto !important; overflow: visible !important; }
+
+  .app-shell,
+  .workspace-grid {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .workspace-panel:not(#markdown-preview),
+  .workspace-divider { display: none !important; }
+
+  #markdown-preview {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+    flex-basis: auto !important;
+  }
+
+  .preview-panel,
+  .preview-panel > div:last-child { height: auto !important; overflow: visible !important; }
+
+  .pdf-export {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    font-size: 12.5pt;
+  }
+  .pdf-export,
+  .pdf-export * { color: #1e293b !important; }
+  .pdf-export h1,
+  .pdf-export h2,
+  .pdf-export h3,
+  .pdf-export h4,
+  .pdf-export h5,
+  .pdf-export h6,
+  .pdf-export strong { color: #0f172a !important; }
+  .pdf-export a { color: #2563eb !important; }
+  .pdf-export h1,
+  .pdf-export h2 { border-bottom-color: #e2e8f0 !important; }
+  .pdf-export hr { border-color: #e2e8f0 !important; background: #e2e8f0 !important; }
+  .pdf-export blockquote { background: #f8fafc !important; border-left-color: #6366f1 !important; }
+  .pdf-export :not(pre) > code { background: #f1f5f9 !important; color: #be185d !important; border-color: #e2e8f0 !important; }
+  .pdf-export table, .pdf-export th, .pdf-export td { border-color: #cbd5e1 !important; }
+  .pdf-export img { max-width: 100% !important; }
+}

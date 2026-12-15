@@ -66,7 +66,7 @@ const Header = ({
     return (
       <header className="shrink-0 border-b border-border bg-background">
         <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <Link to="/" className="flex items-center gap-2.5" aria-label="Markable home">
+          <Link to="/?home" className="flex items-center gap-2.5" aria-label="Markable home">
             <img src="/markable.svg" alt="" className="h-8 w-8" />
             <div>
               <p className="text-base font-semibold leading-none tracking-tight text-foreground sm:text-lg">
@@ -90,7 +90,7 @@ const Header = ({
       <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
 
         {/* Brand */}
-        <Link to="/" className="flex shrink-0 items-center gap-2.5" aria-label="Markable home">
+        <Link to="/?home" className="flex shrink-0 items-center gap-2.5" aria-label="Markable home">
           <img src="/markable.svg" alt="" className="h-8 w-8" />
           <div>
             <p className="text-base font-semibold leading-none tracking-tight text-foreground sm:text-lg">

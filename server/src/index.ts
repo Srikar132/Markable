@@ -1,10 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import express, { type ErrorRequestHandler } from "express";
-import { MongoClient } from "mongodb";
+import { MongoClient, MongoServerError } from "mongodb";
 
 interface ShareDocument {
   _id: string;
   markdown: string;
+  contentHash?: string;
   createdAt: Date;
 }
 
@@ -67,9 +68,28 @@ app.post("/api/shares", async (request, response) => {
     return;
   }
 
-  const id = randomUUID();
-  await shares.insertOne({ _id: id, markdown, createdAt: new Date() });
-  response.status(201).json({ id });
+  // Identical content maps to one document. Re-sharing restarts its 24-hour lifetime.
+  const contentHash = createHash("sha256").update(markdown, "utf8").digest("hex");
+  const upsertShare = () =>
+    shares.findOneAndUpdate(
+      { contentHash },
+      { $set: { createdAt: new Date() }, $setOnInsert: { _id: randomUUID(), markdown, contentHash } },
+      { upsert: true, returnDocument: "after" },
+    );
+
+  let share;
+  try {
+    share = await upsertShare();
+  } catch (error) {
+    // Two identical requests can race on the unique index; the retry then finds the winner.
+    if (error instanceof MongoServerError && error.code === 11000) {
+      share = await upsertShare();
+    } else {
+      throw error;
+    }
+  }
+  if (!share) throw new Error("Share upsert returned no document.");
+  response.status(201).json({ id: share._id });
 });
 
 app.get("/api/shares/:id", async (request, response) => {
@@ -117,6 +137,11 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 
 await mongo.connect();
 await shares.createIndex({ createdAt: 1 }, { expireAfterSeconds: shareTtlSeconds });
+// Partial so documents created before dedupe existed (no contentHash) don't collide.
+await shares.createIndex(
+  { contentHash: 1 },
+  { unique: true, partialFilterExpression: { contentHash: { $exists: true } } },
+);
 
 const server = app.listen(port, host, () => {
   console.log(`Markable share API listening on http://${host}:${port}`);

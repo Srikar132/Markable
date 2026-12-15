@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BrowserRouter, Link, Route, Routes, useParams } from "react-router-dom";
+import { BrowserRouter, Link, Navigate, Route, Routes, useParams, useSearchParams } from "react-router-dom";
 import Editor from "./components/Editor";
 import Header from "./components/Header";
 import LandingPage from "./components/LandingPage";
@@ -16,11 +16,42 @@ const shareApiUrl = (path: string) => {
   return `${baseUrl.replace(/\/$/, "")}${path}`;
 };
 
+const VISITED_KEY = "markable:visited";
+
+const hasVisited = () => {
+  try {
+    return localStorage.getItem(VISITED_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
+
+const markVisited = () => {
+  try {
+    localStorage.setItem(VISITED_KEY, "1");
+  } catch {
+    // Storage unavailable (private mode); the landing page will simply show again.
+  }
+};
+
+// First-time visitors see the landing page; returning visitors go straight to the editor.
+// `/?home` always shows the landing page (the logo links there).
+const Home = () => {
+  const [params] = useSearchParams();
+  const [redirectToEditor] = useState(() => !params.has("home") && hasVisited());
+
+  useEffect(() => {
+    if (!redirectToEditor) markVisited();
+  }, [redirectToEditor]);
+
+  return redirectToEditor ? <Navigate to="/editor" replace /> : <LandingPage />;
+};
+
 const App = () => {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/" element={<LandingPage />} />
+        <Route path="/" element={<Home />} />
         <Route path="/editor" element={<EditorWorkspace sharedDocument={{ isShared: false, markdown: null }} />} />
         <Route path="/share/:id" element={<ShareRoute />} />
         <Route path="*" element={<NotFound />} />
@@ -62,7 +93,6 @@ const EditorWorkspace = ({ sharedDocument }: { sharedDocument: SharedDocument })
     return localStorage.getItem("MARKDOWN") ?? markDownGuide;
   });
   const [activeTab, setActiveTab] = useState<"editor" | "preview">("editor");
-  const [exporting, setExporting] = useState(false);
   const [pdfFilename, setPdfFilename] = useState("document");
   const [editorWidth, setEditorWidth] = useState(50);
   const [isResizing, setIsResizing] = useState(false);
@@ -75,6 +105,36 @@ const EditorWorkspace = ({ sharedDocument }: { sharedDocument: SharedDocument })
   const parsedHtmlRef = useRef<string>("");
   const previewRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
+  const lastShareRef = useRef<{ markdown: string; url: string } | null>(null);
+  const pdfFilenameRef = useRef(pdfFilename);
+  pdfFilenameRef.current = pdfFilename;
+
+  // Visiting the editor counts as having seen the product, so landing is skipped next time.
+  useEffect(() => {
+    if (!sharedDocument.isShared) markVisited();
+  }, [sharedDocument.isShared]);
+
+  // PDF export uses the browser's print dialog ("Save as PDF"). While printing, switch the preview
+  // to the light print theme and use the filename as the document title (Chrome's default file name).
+  useEffect(() => {
+    const originalTitle = document.title;
+    const beforePrint = () => {
+      previewRef.current?.classList.add("pdf-export");
+      const name = (pdfFilenameRef.current.trim() || "document").replace(/\.pdf$/i, "");
+      document.title = name;
+    };
+    const afterPrint = () => {
+      previewRef.current?.classList.remove("pdf-export");
+      document.title = originalTitle;
+    };
+    window.addEventListener("beforeprint", beforePrint);
+    window.addEventListener("afterprint", afterPrint);
+    return () => {
+      window.removeEventListener("beforeprint", beforePrint);
+      window.removeEventListener("afterprint", afterPrint);
+      afterPrint();
+    };
+  }, []);
 
   useEffect(() => {
     const shareId = sharedDocument.shareId;
@@ -124,6 +184,14 @@ const EditorWorkspace = ({ sharedDocument }: { sharedDocument: SharedDocument })
     setSharing(true);
     setShareError("");
     setShareUrl("");
+
+    // Same content as the last successful share: reuse that link instead of calling the API again.
+    if (lastShareRef.current?.markdown === markdown) {
+      setShareUrl(lastShareRef.current.url);
+      setSharing(false);
+      return;
+    }
+
     try {
       const response = await fetch(shareApiUrl("/shares"), {
         method: "POST",
@@ -150,7 +218,9 @@ const EditorWorkspace = ({ sharedDocument }: { sharedDocument: SharedDocument })
         throw new Error("The share service returned an invalid link.");
       }
 
-      setShareUrl(new URL(`/share/${data.id}`, window.location.origin).toString());
+      const url = new URL(`/share/${data.id}`, window.location.origin).toString();
+      lastShareRef.current = { markdown, url };
+      setShareUrl(url);
     } catch (error) {
       setShareError(error instanceof Error ? error.message : "Could not create a share link.");
     } finally {
@@ -166,60 +236,15 @@ const EditorWorkspace = ({ sharedDocument }: { sharedDocument: SharedDocument })
     setEditorWidth(Math.min(75, Math.max(25, percentage)));
   };
 
-  const exportPDF = async () => {
-    const element = previewRef.current;
-    if (!element) return;
-
-    setExporting(true);
-
-    // Apply light-theme class so html2canvas captures clean colors
-    element.classList.add("pdf-export");
-    // Strip card styling so no border/shadow artifacts in PDF
-    const prevStyle = element.getAttribute("style") ?? "";
-    element.style.borderRadius = "0";
-    element.style.boxShadow = "none";
-    element.style.border = "none";
-    element.style.padding = "32px";
-
-    try {
-      const html2pdf = (await import("html2pdf.js")).default;
-      const filename = (pdfFilename.trim() || "document").replace(/\.pdf$/i, "") + ".pdf";
-
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      await (html2pdf() as any)
-        .set({
-          margin: [12, 14, 12, 14],
-          filename,
-          image: { type: "png", quality: 1 },
-          html2canvas: {
-            scale: 2,
-            useCORS: true,
-            letterRendering: true,
-            backgroundColor: "#ffffff",
-            logging: false,
-          },
-          jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
-          pagebreak: {
-            mode: ["css", "legacy"],
-            avoid: ["h1", "h2", "h3", "h4", ".code-block-wrapper", "blockquote", "table", "img"],
-          },
-        })
-        .from(element)
-        .save();
-    } finally {
-      element.classList.remove("pdf-export");
-      element.setAttribute("style", prevStyle);
-      setExporting(false);
-    }
-  };
+  const exportPDF = () => window.print();
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-background">
+    <div className="app-shell flex h-screen flex-col overflow-hidden bg-background">
       <Header
         saveContent={saveContent}
         clearEditor={clearEditor}
         exportPDF={exportPDF}
-        exporting={exporting}
+        exporting={false}
         pdfFilename={pdfFilename}
         setPdfFilename={setPdfFilename}
         createShareUrl={createShareUrl}

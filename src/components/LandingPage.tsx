@@ -4,7 +4,7 @@ const LandingPage = () => (
   <div className="min-h-screen bg-background text-foreground">
     <header className="border-b border-border">
       <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
-        <Link to="/" className="flex items-center gap-3" aria-label="Markable home">
+        <Link to="/?home" className="flex items-center gap-3" aria-label="Markable home">
           <img src="/markable.svg" alt="" className="h-9 w-9" />
           <span className="text-lg font-semibold tracking-tight">Markable</span>
         </Link>
@@ -115,7 +115,7 @@ const LandingPage = () => (
     </main>
 
     <footer className="mx-auto flex max-w-7xl items-center justify-between px-6 py-6 text-xs text-muted-foreground">
-      <Link to="/" className="font-medium text-foreground">Markable</Link>
+      <Link to="/?home" className="font-medium text-foreground">Markable</Link>
       <span>Write in Markdown. Share with clarity.</span>
     </footer>
   </div>
