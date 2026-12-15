@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { faTrash, faFilePdf, faSave, faSpinner, faShareNodes } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { Button } from "@/components/ui/button";
@@ -33,6 +34,8 @@ const Header = ({
   setPdfFilename,
   createShareUrl,
   shareUrl,
+  shareError,
+  sharing,
   sharedView = false,
 }: {
   saveContent: () => void;
@@ -41,8 +44,10 @@ const Header = ({
   exporting: boolean;
   pdfFilename: string;
   setPdfFilename: (v: string) => void;
-  createShareUrl: () => void;
+  createShareUrl: () => Promise<void>;
   shareUrl: string;
+  shareError: string;
+  sharing: boolean;
   sharedView?: boolean;
 }) => {
   const [shareOpen, setShareOpen] = useState(false);
@@ -61,7 +66,7 @@ const Header = ({
     return (
       <header className="shrink-0 border-b border-border bg-background">
         <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <a href="/" className="flex items-center gap-2.5" aria-label="Markable home">
+          <Link to="/" className="flex items-center gap-2.5" aria-label="Markable home">
             <img src="/markable.svg" alt="" className="h-8 w-8" />
             <div>
               <p className="text-base font-semibold leading-none tracking-tight text-foreground sm:text-lg">
@@ -71,7 +76,7 @@ const Header = ({
                 Shared preview · Read only
               </p>
             </div>
-          </a>
+          </Link>
           <span className="border border-border px-2.5 py-1 text-xs text-muted-foreground">
             View only
           </span>
@@ -85,7 +90,7 @@ const Header = ({
       <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
 
         {/* Brand */}
-        <a href="/" className="flex shrink-0 items-center gap-2.5" aria-label="Markable home">
+        <Link to="/" className="flex shrink-0 items-center gap-2.5" aria-label="Markable home">
           <img src="/markable.svg" alt="" className="h-8 w-8" />
           <div>
             <p className="text-base font-semibold leading-none tracking-tight text-foreground sm:text-lg">
@@ -95,7 +100,7 @@ const Header = ({
               Markdown workspace
             </p>
           </div>
-        </a>
+        </Link>
 
         {/* Filename input + export */}
         <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5 sm:gap-2">
@@ -129,15 +134,16 @@ const Header = ({
 
           <Button
             onClick={() => {
-              createShareUrl();
+              void createShareUrl();
               setShareMessage("");
               setShareOpen(true);
             }}
+            disabled={sharing}
             variant="ghost"
             className="h-auto shrink-0 rounded-none px-2.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:px-3"
           >
-            <FontAwesomeIcon icon={faShareNodes} className="text-xs" />
-            <span className="ml-2 hidden sm:inline">Share</span>
+            <FontAwesomeIcon icon={sharing ? faSpinner : faShareNodes} className={`text-xs ${sharing ? "animate-spin" : ""}`} />
+            <span className="ml-2 hidden sm:inline">{sharing ? "Creating…" : "Share"}</span>
           </Button>
 
           {/* Clear */}
@@ -220,23 +226,31 @@ const Header = ({
                   </DrawerDescription>
                 </DrawerHeader>
                 <div className="space-y-3 px-4 pb-8">
-                  <input
-                    aria-label="Shareable preview link"
-                    readOnly
-                    value={shareUrl}
-                    onFocus={(event) => event.currentTarget.select()}
-                    className="w-full border border-border bg-surface px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
-                  />
-                  <Button
-                    onClick={copyShareUrl}
-                    className="h-auto w-full rounded-none bg-primary py-2.5 font-medium text-primary-foreground hover:bg-primary/85"
-                  >
-                    Copy link
-                  </Button>
-                  {shareMessage && (
-                    <p role="status" className="text-center text-xs text-muted-foreground">
-                      {shareMessage}
-                    </p>
+                  {sharing ? (
+                    <p role="status" className="text-sm text-muted-foreground">Creating your share link…</p>
+                  ) : shareError ? (
+                    <p role="alert" className="text-sm text-rose-300">{shareError}</p>
+                  ) : (
+                    <>
+                      <input
+                        aria-label="Shareable preview link"
+                        readOnly
+                        value={shareUrl}
+                        onFocus={(event) => event.currentTarget.select()}
+                        className="w-full border border-border bg-surface px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                      />
+                      <Button
+                        onClick={copyShareUrl}
+                        className="h-auto w-full rounded-none bg-primary py-2.5 font-medium text-primary-foreground hover:bg-primary/85"
+                      >
+                        Copy link
+                      </Button>
+                      {shareMessage && (
+                        <p role="status" className="text-center text-xs text-muted-foreground">
+                          {shareMessage}
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
               </div>

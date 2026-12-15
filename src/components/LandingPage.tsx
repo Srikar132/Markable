@@ -1,18 +1,20 @@
+import { Link } from "react-router-dom";
+
 const LandingPage = () => (
   <div className="min-h-screen bg-background text-foreground">
     <header className="border-b border-border">
       <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
-        <a href="/" className="flex items-center gap-3" aria-label="Markable home">
+        <Link to="/" className="flex items-center gap-3" aria-label="Markable home">
           <img src="/markable.svg" alt="" className="h-9 w-9" />
           <span className="text-lg font-semibold tracking-tight">Markable</span>
-        </a>
+        </Link>
         <nav className="flex items-center gap-5 text-sm">
           <a href="#features" className="hidden text-muted-foreground transition-colors hover:text-foreground sm:inline">
             Features
           </a>
-          <a href="/editor" className="border border-border px-4 py-2 transition-colors hover:bg-accent">
+          <Link to="/editor" className="border border-border px-4 py-2 transition-colors hover:bg-accent">
             Open editor
-          </a>
+          </Link>
         </nav>
       </div>
     </header>
@@ -33,10 +35,10 @@ const LandingPage = () => (
             Draft in Markdown, see every detail as it takes shape, and share a polished read-only preview or export a PDF.
           </p>
           <div className="mt-9 flex flex-wrap items-center gap-3">
-            <a href="/editor" className="inline-flex items-center gap-3 bg-primary px-5 py-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/85">
+            <Link to="/editor" className="inline-flex items-center gap-3 bg-primary px-5 py-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/85">
               Start writing
               <span aria-hidden="true">→</span>
-            </a>
+            </Link>
             <a href="#features" className="border border-border px-5 py-3 text-sm font-medium text-foreground transition-colors hover:bg-accent">
               Explore features
             </a>
@@ -113,7 +115,7 @@ const LandingPage = () => (
     </main>
 
     <footer className="mx-auto flex max-w-7xl items-center justify-between px-6 py-6 text-xs text-muted-foreground">
-      <a href="/" className="font-medium text-foreground">Markable</a>
+      <Link to="/" className="font-medium text-foreground">Markable</Link>
       <span>Write in Markdown. Share with clarity.</span>
     </footer>
   </div>

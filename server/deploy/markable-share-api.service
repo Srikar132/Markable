@@ -1,0 +1,25 @@
+[Unit]
+Description=Markable share API
+After=network.target
+
+[Service]
+Type=simple
+User=markable
+Group=markable
+WorkingDirectory=/opt/markable-share-api
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3001
+Environment=SHARES_DATA_DIR=/var/lib/markable-shares
+EnvironmentFile=/etc/markable-share-api.env
+ExecStart=/usr/bin/node /opt/markable-share-api/dist/index.js
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/markable-shares
+
+[Install]
+WantedBy=multi-user.target
