@@ -45,6 +45,7 @@
 @layer base {
   * { @apply border-border; }
   html, body, #root { height: 100%; }
+  button { border-radius: 0; }
   body {
     @apply bg-background text-foreground;
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
@@ -369,11 +370,35 @@
 
 /* ── Task lists ── */
 .markdown-content input[type="checkbox"] {
+  display: inline-grid;
+  place-content: center;
   margin-right: 0.5em;
-  accent-color: #6366f1;
   width: 14px;
   height: 14px;
-  cursor: pointer;
+  appearance: none;
+  border: 1px solid hsl(var(--muted-foreground));
+  border-radius: 3px;
+  background: transparent;
+  vertical-align: -0.15em;
+  cursor: default;
+}
+
+.markdown-content input[type="checkbox"]::before {
+  content: "";
+  width: 4px;
+  height: 7px;
+  border: solid hsl(var(--primary-foreground));
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg) scale(0);
+}
+
+.markdown-content input[type="checkbox"]:checked {
+  border-color: hsl(var(--primary));
+  background: hsl(var(--primary));
+}
+
+.markdown-content input[type="checkbox"]:checked::before {
+  transform: rotate(45deg) scale(1);
 }
 
 /* ═══════════════════════════════════════════════════

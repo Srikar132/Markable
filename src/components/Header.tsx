@@ -122,7 +122,7 @@ const Header = ({
           <Button
             onClick={exportPDF}
             disabled={exporting}
-            className="h-auto shrink-0 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/85 disabled:cursor-not-allowed disabled:opacity-60 sm:px-4"
+            className="h-auto shrink-0 rounded-none bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/85 disabled:cursor-not-allowed disabled:opacity-60 sm:px-4"
           >
             <FontAwesomeIcon
               icon={exporting ? faSpinner : faFilePdf}
@@ -138,7 +138,7 @@ const Header = ({
               setShareOpen(true);
             }}
             variant="ghost"
-            className="h-auto shrink-0 rounded-md px-2.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:px-3"
+            className="h-auto shrink-0 rounded-none px-2.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:px-3"
           >
             <FontAwesomeIcon icon={faShareNodes} className="text-xs" />
             <span className="ml-2 hidden sm:inline">Share</span>
@@ -149,7 +149,7 @@ const Header = ({
             <AlertDialogTrigger asChild>
               <Button
                 variant="ghost"
-                className="h-auto shrink-0 rounded-md px-2.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-rose-950/40 hover:text-rose-300 sm:px-3"
+                className="h-auto shrink-0 rounded-none px-2.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-rose-950/40 hover:text-rose-300 sm:px-3"
               >
                 <FontAwesomeIcon icon={faTrash} className="text-xs" />
                 <span className="hidden lg:inline">Clear</span>
@@ -179,7 +179,7 @@ const Header = ({
           {/* Save */}
           <Drawer>
             <DrawerTrigger asChild>
-              <Button className="h-auto shrink-0 rounded-md bg-secondary px-3 py-2 text-sm font-medium text-secondary-foreground transition-colors hover:bg-accent sm:px-4">
+              <Button className="h-auto shrink-0 rounded-none bg-secondary px-3 py-2 text-sm font-medium text-secondary-foreground transition-colors hover:bg-accent sm:px-4">
                 <FontAwesomeIcon icon={faSave} className="text-xs" />
                 <span className="hidden lg:inline">Save</span>
               </Button>
@@ -196,7 +196,7 @@ const Header = ({
                   <DrawerClose asChild>
                     <Button
                       onClick={saveContent}
-                      className="w-full rounded-md bg-primary py-2.5 font-medium text-primary-foreground hover:bg-primary/85"
+                      className="w-full rounded-none bg-primary py-2.5 font-medium text-primary-foreground hover:bg-primary/85"
                     >
                       Save
                     </Button>
@@ -204,7 +204,7 @@ const Header = ({
                   <DrawerClose asChild>
                     <Button
                       variant="outline"
-                      className="w-full rounded-md border-border bg-transparent py-2.5 text-foreground hover:bg-accent"
+                      className="w-full rounded-none border-border bg-transparent py-2.5 text-foreground hover:bg-accent"
                     >
                       Cancel
                     </Button>
@@ -233,7 +233,7 @@ const Header = ({
                   />
                   <Button
                     onClick={copyShareUrl}
-                    className="h-auto w-full rounded-md bg-primary py-2.5 font-medium text-primary-foreground hover:bg-primary/85"
+                    className="h-auto w-full rounded-none bg-primary py-2.5 font-medium text-primary-foreground hover:bg-primary/85"
                   >
                     Copy link
                   </Button>
