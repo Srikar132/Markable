@@ -11,16 +11,16 @@ const Editor = ({
   const lineCount = markdown ? markdown.split("\n").length : 0;
 
   return (
-    <div className="editor-panel flex flex-col h-full bg-[#1a1d2e] overflow-hidden">
+    <div className="editor-panel flex h-full flex-col overflow-hidden bg-surface">
       {/* Panel label */}
-      <div className="panel-label flex items-center justify-between px-4 py-2.5 border-b border-[#2a2d3e] shrink-0">
+      <div className="panel-label flex shrink-0 items-center justify-between border-b border-border px-4 py-2.5">
         <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-indigo-500"></span>
-          <span className="text-xs font-semibold uppercase tracking-widest text-slate-400">
+          <span className="h-1.5 w-1.5 rounded-full bg-primary"></span>
+          <span className="text-xs font-medium uppercase tracking-widest text-muted-foreground">
             Editor
           </span>
         </div>
-        <div className="flex items-center gap-3 text-xs text-slate-600">
+        <div className="flex items-center gap-3 text-xs text-muted-foreground">
           <span>{lineCount} lines</span>
           <span>{wordCount} words</span>
         </div>
@@ -28,15 +28,12 @@ const Editor = ({
 
       {/* Textarea */}
       <Textarea
-        className="flex-1 w-full h-full resize-none border-none outline-none rounded-none shadow-none
-          bg-[#1a1d2e] text-slate-200 text-sm leading-relaxed
+        className="h-full w-full flex-1 resize-none rounded-none border-none bg-surface p-5 text-sm leading-relaxed text-foreground shadow-none outline-none
           font-['JetBrains_Mono',_'Courier_New',_monospace]
-          p-5 sm:p-6
-          placeholder:text-slate-600
+          sm:p-6 placeholder:text-muted-foreground
           focus-visible:ring-0 focus-visible:ring-offset-0
           focus:border-none focus:outline-none
-          caret-indigo-400
-          selection:bg-indigo-600/40"
+          caret-primary selection:bg-primary/30"
         value={markdown}
         onChange={(e) => setMarkdown(e.target.value)}
         placeholder="# Start writing your markdown here...&#10;&#10;**Bold**, *italic*, `code`, and more."

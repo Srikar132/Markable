@@ -12,6 +12,8 @@ module.exports = {
   		colors: {
   			background: 'hsl(var(--background))',
   			foreground: 'hsl(var(--foreground))',
+      surface: 'hsl(var(--surface))',
+      'surface-raised': 'hsl(var(--surface-raised))',
   			card: {
   				DEFAULT: 'hsl(var(--card))',
   				foreground: 'hsl(var(--card-foreground))'
