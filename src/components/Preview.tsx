@@ -8,10 +8,12 @@ const Preview = ({
   markdown,
   parsedHtmlRef,
   previewRef,
+  sharedView = false,
 }: {
   markdown: string;
   parsedHtmlRef: MutableRefObject<string>;
   previewRef: RefObject<HTMLDivElement>;
+  sharedView?: boolean;
 }) => {
   const [parsed, setParsed] = useState<string>("");
 
@@ -41,16 +43,18 @@ const Preview = ({
   const isEmpty = !markdown.trim();
 
   return (
-    <div className="preview-panel flex h-full flex-col overflow-hidden border-l border-border bg-background">
-      <div className="panel-label flex shrink-0 items-center justify-between border-b border-border bg-surface px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-          <span className="text-xs font-medium uppercase tracking-widest text-muted-foreground">Preview</span>
+    <div className={`preview-panel flex h-full flex-col overflow-hidden bg-background ${sharedView ? "" : "border-l border-border"}`}>
+      {!sharedView && (
+        <div className="panel-label flex shrink-0 items-center justify-between border-b border-border bg-surface px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+            <span className="text-xs font-medium uppercase tracking-widest text-muted-foreground">Preview</span>
+          </div>
+          <span className="text-xs text-muted-foreground">Live</span>
         </div>
-        <span className="text-xs text-muted-foreground">Live</span>
-      </div>
+      )}
 
-      <div className="min-h-0 flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
+      <div className="min-h-0 flex-1 overflow-auto">
         {isEmpty ? (
           <div className="flex h-full select-none flex-col items-center justify-center text-muted-foreground">
             <p className="text-sm font-medium">Nothing to preview yet</p>
@@ -59,7 +63,7 @@ const Preview = ({
         ) : (
           <div
             ref={previewRef}
-            className="markdown-content min-h-full border border-border bg-surface-raised p-6 sm:p-8 lg:p-10"
+            className={`markdown-content min-h-full bg-surface-raised p-6 sm:p-8 lg:p-10 ${sharedView ? "" : "border border-border"}`}
             dangerouslySetInnerHTML={{ __html: parsed }}
           />
         )}

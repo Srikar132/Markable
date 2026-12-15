@@ -202,7 +202,12 @@ const App = () => {
               This shared preview link is invalid or damaged.
             </div>
           ) : (
-            <Preview markdown={markdown} parsedHtmlRef={parsedHtmlRef} previewRef={previewRef} />
+            <Preview
+              markdown={markdown}
+              parsedHtmlRef={parsedHtmlRef}
+              previewRef={previewRef}
+              sharedView={sharedDocument.isShared}
+            />
           )}
         </div>
       </main>
