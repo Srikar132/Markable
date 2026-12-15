@@ -68,12 +68,15 @@ app.post("/api/shares", async (request, response) => {
     return;
   }
 
-  // Identical content maps to one document. Re-sharing restarts its 24-hour lifetime.
+  // Identical content maps to one document. A repeat post returns the existing id and must not
+  // extend its lifetime, so third parties cannot keep someone else's share alive.
   const contentHash = createHash("sha256").update(markdown, "utf8").digest("hex");
+  // An expired document the TTL sweep hasn't removed yet must not be handed out again.
+  await shares.deleteOne({ contentHash, createdAt: { $lte: new Date(Date.now() - shareTtlSeconds * 1000) } });
   const upsertShare = () =>
     shares.findOneAndUpdate(
       { contentHash },
-      { $set: { createdAt: new Date() }, $setOnInsert: { _id: randomUUID(), markdown, contentHash } },
+      { $setOnInsert: { _id: randomUUID(), markdown, contentHash, createdAt: new Date() } },
       { upsert: true, returnDocument: "after" },
     );
 
