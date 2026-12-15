@@ -41,26 +41,25 @@ const Preview = ({
   const isEmpty = !markdown.trim();
 
   return (
-    <div className="preview-panel flex flex-col h-full bg-[#f4f6fa] overflow-hidden border-l border-[#1e2433]">
-      <div className="panel-label flex items-center justify-between px-4 py-2.5 border-b border-slate-200 bg-white shrink-0">
+    <div className="preview-panel flex h-full flex-col overflow-hidden border-l border-border bg-background">
+      <div className="panel-label flex shrink-0 items-center justify-between border-b border-border bg-surface px-4 py-2.5">
         <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-          <span className="text-xs font-semibold uppercase tracking-widest text-slate-400">Preview</span>
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+          <span className="text-xs font-medium uppercase tracking-widest text-muted-foreground">Preview</span>
         </div>
-        <span className="text-xs text-slate-400">Live</span>
+        <span className="text-xs text-muted-foreground">Live</span>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
+      <div className="min-h-0 flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
         {isEmpty ? (
-          <div className="flex flex-col items-center justify-center h-full text-slate-400 select-none">
-            <div className="text-5xl mb-4 opacity-20">✦</div>
+          <div className="flex h-full select-none flex-col items-center justify-center text-muted-foreground">
             <p className="text-sm font-medium">Nothing to preview yet</p>
-            <p className="text-xs mt-1 opacity-70">Start writing in the editor</p>
+            <p className="mt-1 text-xs opacity-70">Start writing in the editor</p>
           </div>
         ) : (
           <div
             ref={previewRef}
-            className="markdown-content bg-white rounded-xl shadow-sm border border-slate-200 p-6 sm:p-8 lg:p-10 min-h-full"
+            className="markdown-content min-h-full border border-border bg-surface-raised p-6 sm:p-8 lg:p-10"
             dangerouslySetInnerHTML={{ __html: parsed }}
           />
         )}
