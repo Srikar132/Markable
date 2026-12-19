@@ -499,7 +499,11 @@ const connect = async (ws: WebSocket, code: string, ip: string) => {
         awarenessProtocol.applyAwarenessUpdate(live.awareness, decoding.readVarUint8Array(decoder), ws);
       }
     } catch (error) {
+      // A malformed or half-applied message: drop anything Yjs buffered from it and disconnect the sender.
       console.error("Bad websocket message:", error);
+      live.doc.store.pendingStructs = null;
+      live.doc.store.pendingDs = null;
+      ws.close(1008, "Bad message");
     }
   };
   queued.splice(0).forEach(handler);
