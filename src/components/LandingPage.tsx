@@ -1,6 +1,10 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
+import { randomCode } from "@/lib/room";
 
-const LandingPage = () => (
+const LandingPage = () => {
+  const [editorPath] = useState(() => `/${randomCode()}`);
+  return (
   <div className="min-h-screen bg-background text-foreground">
     <header className="border-b border-border">
       <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
@@ -12,7 +16,7 @@ const LandingPage = () => (
           <a href="#features" className="hidden text-muted-foreground transition-colors hover:text-foreground sm:inline">
             Features
           </a>
-          <Link to="/editor" className="border border-border px-4 py-2 transition-colors hover:bg-accent">
+          <Link to={editorPath} className="border border-border px-4 py-2 transition-colors hover:bg-accent">
             Open editor
           </Link>
         </nav>
@@ -35,7 +39,7 @@ const LandingPage = () => (
             Draft in Markdown, see every detail as it takes shape, and share a polished read-only preview or export a PDF.
           </p>
           <div className="mt-9 flex flex-wrap items-center gap-3">
-            <Link to="/editor" className="inline-flex items-center gap-3 bg-primary px-5 py-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/85">
+            <Link to={editorPath} className="inline-flex items-center gap-3 bg-primary px-5 py-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/85">
               Start writing
               <span aria-hidden="true">→</span>
             </Link>
@@ -102,8 +106,8 @@ const LandingPage = () => (
           </article>
           <article className="sm:border-l sm:border-border sm:pl-8">
             <p className="font-mono text-xs text-primary">02 / SHARE</p>
-            <h2 className="mt-4 text-lg font-semibold">Share the finished view</h2>
-            <p className="mt-2 text-sm leading-6 text-muted-foreground">Send a read-only link so others see the rendered document, not the editor.</p>
+            <h2 className="mt-4 text-lg font-semibold">Write together, live</h2>
+            <p className="mt-2 text-sm leading-6 text-muted-foreground">Every document lives at its own short link. Share it, or type any code in the URL to open or create a session; everyone edits live.</p>
           </article>
           <article className="sm:border-l sm:border-border sm:pl-8">
             <p className="font-mono text-xs text-primary">03 / EXPORT</p>
@@ -119,6 +123,7 @@ const LandingPage = () => (
       <span>Write in Markdown. Share with clarity.</span>
     </footer>
   </div>
-);
+  );
+};
 
 export default LandingPage;

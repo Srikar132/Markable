@@ -1,0 +1,302 @@
+import { useEffect, useRef, useState } from "react";
+import * as Y from "yjs";
+import { WebsocketProvider } from "y-websocket";
+import { IndexeddbPersistence } from "y-indexeddb";
+import type { Awareness } from "y-protocols/awareness";
+
+export const CODE_PATTERN = /^[a-z0-9][a-z0-9_-]{2,39}$/;
+/** Paths that must never become sessions (old routes, assets, API). Keep in sync with the server. */
+const RESERVED_CODES = new Set(["editor", "share", "api", "assets", "static", "home", "new", "admin"]);
+export const isValidCode = (code: string) => CODE_PATTERN.test(code) && !RESERVED_CODES.has(code);
+export const TEXT_NAME = "md"; // text of the first file ("main"); also where pre-multi-file rooms keep their content
+export const MAIN_ID = "main";
+
+/** The Y.Text holding one file's content. */
+export const textFor = (doc: Y.Doc, id: string) => doc.getText(id === MAIN_ID ? TEXT_NAME : `f:${id}`);
+
+/** Files of a room: `order` lists file ids, `names` maps id -> file name (without ".md"). */
+export const fileOrder = (doc: Y.Doc) => doc.getArray<string>("order");
+export const fileNames = (doc: Y.Doc) => doc.getMap<string>("names");
+
+/** Rooms made before multi-file support have text but no file list: adopt it as the first file. */
+export function ensureMainFile(doc: Y.Doc) {
+  if (fileOrder(doc).length > 0) return;
+  doc.transact(() => {
+    fileNames(doc).set(MAIN_ID, "document");
+    fileOrder(doc).push([MAIN_ID]);
+  });
+}
+
+const apiBase = () => (import.meta.env.VITE_SHARE_API_URL || "/api").replace(/\/$/, "");
+export const apiUrl = (path: string) => `${apiBase()}${path}`;
+
+const wsBase = () => {
+  const base = apiBase();
+  const absolute = /^https?:\/\//i.test(base) ? base : new URL(base, window.location.href).toString().replace(/\/$/, "");
+  return `${absolute.replace(/^http/i, "ws")}/ws`;
+};
+
+const readError = async (response: Response, fallback: string) => {
+  const data: unknown = await response.json().catch(() => null);
+  return typeof data === "object" && data !== null && "error" in data && typeof data.error === "string"
+    ? data.error
+    : fallback;
+};
+
+export const normalizeCode = (value: string) => value.trim().toLowerCase().replace(/\s+/g, "-");
+
+export class RoomError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+export async function createRoom(code: string, markdown: string): Promise<void> {
+  const response = await fetch(apiUrl("/rooms"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code, markdown }),
+  });
+  if (!response.ok) throw new RoomError(await readError(response, "Could not start a session. Try again later."), response.status);
+}
+
+export async function roomExists(code: string, signal?: AbortSignal): Promise<boolean> {
+  const response = await fetch(apiUrl(`/rooms/${encodeURIComponent(code)}`), { signal });
+  if (response.status === 404) return false;
+  if (!response.ok) throw new Error("Could not reach the session service. Try again later.");
+  return true;
+}
+
+/** Short random code (8 chars, ~40 bits, CSPRNG). Unknown-code lookups are rate limited server-side. */
+export function randomCode() {
+  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789"; // 31 symbols
+  const limit = 248; // 8 * 31: rejection sampling keeps the distribution uniform
+  let out = "";
+  while (out.length < 8) {
+    for (const n of crypto.getRandomValues(new Uint8Array(16))) {
+      if (n < limit && out.length < 8) out += alphabet[n % 31];
+    }
+  }
+  return out;
+}
+
+// ── Identity shown to collaborators ──
+const ADJECTIVES = ["Swift", "Quiet", "Brave", "Lucky", "Mellow", "Bright", "Nimble", "Calm", "Witty", "Gentle"];
+const ANIMALS = ["Otter", "Falcon", "Panda", "Lynx", "Heron", "Fox", "Koala", "Orca", "Gecko", "Badger"];
+const COLORS = ["#3574f0", "#e5603a", "#2fb86b", "#c26be0", "#d9a21b", "#17a2b8", "#e0507a", "#7a8cff"];
+
+const pickFrom = <T,>(items: T[]) => items[Math.floor(Math.random() * items.length)];
+
+function loadIdentity() {
+  try {
+    const stored = localStorage.getItem("markable:user");
+    if (stored) {
+      const parsed: unknown = JSON.parse(stored);
+      if (
+        typeof parsed === "object" && parsed !== null &&
+        "name" in parsed && typeof parsed.name === "string" &&
+        "color" in parsed && typeof parsed.color === "string"
+      ) {
+        return { name: parsed.name, color: parsed.color };
+      }
+    }
+  } catch {
+    // fall through to a fresh identity
+  }
+  const identity = { name: `${pickFrom(ADJECTIVES)} ${pickFrom(ANIMALS)}`, color: pickFrom(COLORS) };
+  try {
+    localStorage.setItem("markable:user", JSON.stringify(identity));
+  } catch {
+    // storage unavailable; identity lasts for this tab
+  }
+  return identity;
+}
+
+export type Peer = { clientId: number; name: string; color: string; typing: boolean };
+export type RoomStatus = "loading" | "connecting" | "connected" | "disconnected" | "missing" | "error";
+
+export interface RoomSession {
+  doc: Y.Doc;
+  ytext: Y.Text;
+  awareness: Awareness;
+  provider: WebsocketProvider;
+}
+
+const seenKey = (code: string) => `markable:seen:${code}`;
+const hasSeen = (code: string) => {
+  try {
+    return localStorage.getItem(seenKey(code)) === "1";
+  } catch {
+    return false;
+  }
+};
+const markSeen = (code: string) => {
+  try {
+    localStorage.setItem(seenKey(code), "1");
+  } catch {
+    // storage unavailable
+  }
+};
+
+const withTimeout = (signal: AbortSignal, ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+
+/**
+ * Opens the session `code`, creating it when it does not exist yet. Offline-first: the document is kept in
+ * IndexedDB, so the editor and preview work with no server; syncing happens in the background and retries
+ * (also when the browser comes back online or the WebSocket drops).
+ *
+ * `created` is true for a brand-new session, or one this browser has opened before.
+ */
+export function useRoom(code: string, getSeed: () => string) {
+  const [session, setSession] = useState<RoomSession | null>(null);
+  const [status, setStatus] = useState<RoomStatus>("loading");
+  const [created, setCreated] = useState<boolean | null>(null);
+  const [error, setError] = useState("");
+  const [peers, setPeers] = useState<Peer[]>([]);
+  const [me] = useState(loadIdentity);
+  const typingTimer = useRef<number>();
+  const getSeedRef = useRef(getSeed);
+  getSeedRef.current = getSeed;
+
+  useEffect(() => {
+    let disposed = false;
+    const controller = new AbortController();
+    setStatus("loading");
+    setError("");
+    setCreated(null);
+    setSession(null);
+    setPeers([]);
+
+    const doc = new Y.Doc();
+    const ytext = doc.getText(TEXT_NAME);
+    const local = new IndexeddbPersistence(`markable:room:${code}`, doc);
+    const provider = new WebsocketProvider(wsBase(), code, doc, { connect: false, maxBackoffTime: 8000 });
+    const awareness = provider.awareness;
+    awareness.setLocalStateField("user", { name: me.name, color: me.color, colorLight: `${me.color}33` });
+    awareness.setLocalStateField("typing", false);
+
+    const updatePeers = () => {
+      const next: Peer[] = [];
+      awareness.getStates().forEach((state, clientId) => {
+        if (clientId === doc.clientID) return;
+        const user = state.user as { name?: string; color?: string } | undefined;
+        if (!user?.name) return;
+        next.push({ clientId, name: user.name, color: user.color ?? "#888", typing: state.typing === true });
+      });
+      setPeers(next);
+    };
+    awareness.on("change", updatePeers);
+
+    // Local edits (origin is not the provider) flag us as typing for a moment.
+    const onUpdate = (_update: Uint8Array, origin: unknown) => {
+      if (origin === provider) return;
+      awareness.setLocalStateField("typing", true);
+      window.clearTimeout(typingTimer.current);
+      typingTimer.current = window.setTimeout(() => awareness.setLocalStateField("typing", false), 1500);
+    };
+    doc.on("update", onUpdate);
+
+    let retryTimer: number | undefined;
+    let attempt = 0;
+    let started = false; // editor shown
+    let full = false;
+
+    const scheduleRetry = () => {
+      if (disposed || full) return;
+      window.clearTimeout(retryTimer);
+      attempt += 1;
+      retryTimer = window.setTimeout(() => void goOnline().then((ok) => ok || scheduleRetry()), Math.min(30_000, 2000 * attempt));
+    };
+
+    /** Makes sure the session exists on the server, then connects the WebSocket. Returns false if unreachable. */
+    const goOnline = async (): Promise<boolean | "new" | "existing"> => {
+      if (disposed) return false;
+      try {
+        let outcome: "new" | "existing" = "existing";
+        if (!(await roomExists(code, withTimeout(controller.signal, 4000)))) {
+          try {
+            // Empty on purpose: our local copy is pushed by the sync, so nothing is duplicated.
+            await createRoom(code, "");
+            outcome = "new";
+          } catch (e) {
+            if (!(e instanceof RoomError && e.status === 409)) throw e; // lost a race: just join
+          }
+        }
+        if (disposed) return false;
+        attempt = 0;
+        provider.connect();
+        return outcome;
+      } catch (e) {
+        if (disposed || controller.signal.aborted) return false;
+        // 4xx other than "missing" (rate limit etc.) is surfaced; network failures are just "offline".
+        if (e instanceof RoomError && e.status === 429) setError(e.message);
+        return false;
+      }
+    };
+
+    provider.on("status", ({ status: s }: { status: string }) => {
+      if (disposed || !started) return;
+      setStatus(s === "connected" ? "connected" : s === "connecting" ? "connecting" : "disconnected");
+    });
+    // Once the server state has arrived, adopt old single-document rooms as "document.md".
+    provider.on("sync", (isSynced: boolean) => {
+      if (isSynced && !disposed) ensureMainFile(doc);
+    });
+    provider.on("connection-close", (event: CloseEvent | null) => {
+      if (disposed || !event) return;
+      if (event.code === 4404) {
+        // The session expired on the server: recreate it from our local copy.
+        provider.disconnect();
+        setStatus("disconnected");
+        void goOnline().then((ok) => ok || scheduleRetry());
+      } else if (event.code === 4429) {
+        full = true;
+        provider.disconnect();
+        setError("This session is full. You can keep editing offline, but changes won't sync.");
+        setStatus("disconnected");
+      }
+    });
+    const onBrowserOnline = () => {
+      if (!provider.wsconnected) void goOnline().then((ok) => ok || scheduleRetry());
+    };
+    window.addEventListener("online", onBrowserOnline);
+
+    (async () => {
+      // 1. Local copy first (fast), so the editor never waits on the network for existing documents.
+      await Promise.race([local.whenSynced, new Promise((resolve) => setTimeout(resolve, 1500))]);
+      if (disposed) return;
+      const hadLocal = ytext.length > 0 || fileOrder(doc).length > 0;
+
+      // 2. One bounded attempt to reach the server so the first paint already knows new vs. existing.
+      const outcome = await goOnline();
+      if (disposed) return;
+
+      if (!hadLocal && outcome !== "existing") {
+        // Brand-new document (created now, or server unreachable): seed it locally.
+        ytext.insert(0, getSeedRef.current());
+        ensureMainFile(doc);
+      }
+      setCreated(outcome === "new" || (!hadLocal && outcome === false) || hasSeen(code));
+      markSeen(code);
+      started = true;
+      setSession({ doc, ytext, awareness, provider });
+      setStatus(!outcome ? "disconnected" : provider.wsconnected ? "connected" : "connecting");
+      if (!outcome) scheduleRetry();
+    })();
+
+    return () => {
+      disposed = true;
+      controller.abort();
+      window.clearTimeout(retryTimer);
+      window.clearTimeout(typingTimer.current);
+      window.removeEventListener("online", onBrowserOnline);
+      doc.off("update", onUpdate);
+      awareness.off("change", updatePeers);
+      provider.destroy();
+      void local.destroy();
+      doc.destroy();
+    };
+  }, [code, me]);
+
+  return { session, status, error, peers, me, created };
+}

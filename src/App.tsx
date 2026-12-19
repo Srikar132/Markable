@@ -1,20 +1,16 @@
-import { useEffect, useRef, useState } from "react";
-import { BrowserRouter, Link, Navigate, Route, Routes, useParams, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { BrowserRouter, Link, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import Editor from "./components/Editor";
+import SessionDialog from "./components/SessionDialog";
+import StatusBar from "./components/StatusBar";
 import Header from "./components/Header";
 import LandingPage from "./components/LandingPage";
 import Preview from "./components/Preview";
+import { copyText } from "./lib/clipboard";
+import { zipSync, strToU8 } from "fflate";
+import { useFiles } from "./lib/files";
+import { isValidCode, randomCode, textFor, useRoom } from "./lib/room";
 import { markDownGuide } from "./lib/utils";
-
-type SharedDocument = { isShared: boolean; markdown: string | null; shareId?: string };
-
-const isShareId = (value: string) =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
-
-const shareApiUrl = (path: string) => {
-  const baseUrl = import.meta.env.VITE_SHARE_API_URL || "/api";
-  return `${baseUrl.replace(/\/$/, "")}${path}`;
-};
 
 const VISITED_KEY = "markable:visited";
 
@@ -39,12 +35,13 @@ const markVisited = () => {
 const Home = () => {
   const [params] = useSearchParams();
   const [redirectToEditor] = useState(() => !params.has("home") && hasVisited());
+  const [newPath] = useState(() => `/${randomCode()}`);
 
   useEffect(() => {
     if (!redirectToEditor) markVisited();
   }, [redirectToEditor]);
 
-  return redirectToEditor ? <Navigate to="/editor" replace /> : <LandingPage />;
+  return redirectToEditor ? <Navigate to={newPath} replace /> : <LandingPage />;
 };
 
 const App = () => {
@@ -52,25 +49,20 @@ const App = () => {
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<Home />} />
-        <Route path="/editor" element={<EditorWorkspace sharedDocument={{ isShared: false, markdown: null }} />} />
-        <Route path="/share/:id" element={<ShareRoute />} />
+        <Route path="/:code" element={<SessionRoute />} />
         <Route path="*" element={<NotFound />} />
       </Routes>
     </BrowserRouter>
   );
 };
 
-const ShareRoute = () => {
-  const { id = "" } = useParams();
-  return (
-    <EditorWorkspace
-      sharedDocument={{
-        isShared: true,
-        markdown: null,
-        ...(isShareId(id) ? { shareId: id } : {}),
-      }}
-    />
-  );
+// /<code> opens that session, or creates it when the code is new.
+const SessionRoute = () => {
+  const { code = "" } = useParams();
+  const normalized = code.toLowerCase();
+  if (normalized !== code) return <Navigate to={`/${normalized}`} replace />;
+  if (!isValidCode(normalized)) return <NotFound />;
+  return <EditorWorkspace key={normalized} roomCode={normalized} />;
 };
 
 const NotFound = () => (
@@ -82,37 +74,102 @@ const NotFound = () => (
     </p>
     <div className="flex gap-3">
       <Link to="/" className="border border-border px-4 py-2 text-sm hover:bg-accent">Home</Link>
-      <Link to="/editor" className="bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/85">Open editor</Link>
+      <Link to={`/${randomCode()}`} className="bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/85">New session</Link>
     </div>
   </main>
 );
 
-const EditorWorkspace = ({ sharedDocument }: { sharedDocument: SharedDocument }) => {
-  const [markdown, setMarkdown] = useState<string>(() => {
-    if (sharedDocument.isShared) return sharedDocument.markdown ?? "";
-    return localStorage.getItem("MARKDOWN") ?? markDownGuide;
-  });
+const clampPct = (value: number) => {
+  const clamped = Math.min(100, Math.max(0, value));
+  if (clamped < 4) return 0;
+  if (clamped > 96) return 100;
+  if (Math.abs(clamped - 50) < 2) return 50;
+  return clamped;
+};
+
+const EditorWorkspace = ({ roomCode }: { roomCode: string }) => {
+  const navigate = useNavigate();
+  // A brand-new code is seeded with the user's old local draft (if any), else the guide.
+  const { session, status, error, peers, me, created } = useRoom(
+    roomCode,
+    () => localStorage.getItem("MARKDOWN") ?? markDownGuide,
+  );
+  const { files, addFile, renameFile, deleteFile } = useFiles(session);
+  const [searchParams, setSearchParams] = useSearchParams();
+  // The active file comes from the URL (?file=name), defaulting to the first file.
+  const wanted = searchParams.get("file")?.toLowerCase();
+  const activeFile = files.find((f) => f.name.toLowerCase() === wanted) ?? files[0] ?? null;
+  const activeId = activeFile?.id ?? null;
+  const ytext = useMemo(() => (session && activeId ? textFor(session.doc, activeId) : null), [session, activeId]);
+  const sync = useMemo(() => (session && ytext ? { ytext, awareness: session.awareness } : undefined), [session, ytext]);
+  const [markdown, setMarkdown] = useState("");
+
   const [activeTab, setActiveTab] = useState<"editor" | "preview">("editor");
-  const [pdfFilename, setPdfFilename] = useState("document");
-  const [editorWidth, setEditorWidth] = useState(50);
+  const [editorPct, setEditorPct] = useState(50);
   const [isResizing, setIsResizing] = useState(false);
-  const [shareUrl, setShareUrl] = useState("");
-  const [shareError, setShareError] = useState("");
-  const [sharing, setSharing] = useState(false);
-  const [sharedMarkdown, setSharedMarkdown] = useState(sharedDocument.markdown);
-  const [shareLoading, setShareLoading] = useState(Boolean(sharedDocument.shareId));
-  const [loadShareError, setLoadShareError] = useState("");
-  const parsedHtmlRef = useRef<string>("");
+  const [sessionOpen, setSessionOpen] = useState(false);
+  const [sessionTab, setSessionTab] = useState<"session" | "join">("session");
+  const [cursor, setCursor] = useState({ line: 1, column: 1 });
+  const [notice, setNotice] = useState("");
   const previewRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
-  const lastShareRef = useRef<{ markdown: string; url: string } | null>(null);
-  const pdfFilenameRef = useRef(pdfFilename);
-  pdfFilenameRef.current = pdfFilename;
+  const noticeTimer = useRef<number>();
+  const fileNameRef = useRef("document");
+  fileNameRef.current = activeFile?.name ?? "document";
+  const safeName = () => fileNameRef.current;
 
-  // Visiting the editor counts as having seen the product, so landing is skipped next time.
+  const notify = useCallback((message: string) => {
+    setNotice(message);
+    window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(""), 2500);
+  }, []);
+
+  // Having opened a session counts as having seen the product, so the landing page is skipped next time.
+  useEffect(() => markVisited(), []);
+
+  // Whoever creates a session starts in split view; people joining an existing one see the preview first.
   useEffect(() => {
-    if (!sharedDocument.isShared) markVisited();
-  }, [sharedDocument.isShared]);
+    if (created === null) return;
+    setEditorPct(created ? 50 : 0);
+    setActiveTab(created ? "editor" : "preview");
+  }, [created]);
+
+  // Mirror the shared text into React state so the preview and exports can use it.
+  useEffect(() => {
+    if (!ytext) {
+      setMarkdown("");
+      return;
+    }
+    const update = () => setMarkdown(ytext.toString());
+    update();
+    ytext.observe(update);
+    return () => ytext.unobserve(update);
+  }, [ytext]);
+
+  const selectFile = (id: string) => {
+    const file = files.find((f) => f.id === id) ?? (id === activeId ? activeFile : null);
+    // Brand-new files are not in `files` yet in this render; they resolve by name from the URL afterwards.
+    if (file) setSearchParams(files.length > 1 ? { file: file.name } : {}, { replace: true });
+  };
+
+  const addAndSelect = () => {
+    const id = addFile();
+    if (!id || !session) return null;
+    const name = session.doc.getMap<string>("names").get(id);
+    if (name) setSearchParams({ file: name }, { replace: true });
+    return id;
+  };
+
+  const renameAndFollow = (id: string, raw: string) => {
+    const name = renameFile(id, raw);
+    if (name && id === activeId) setSearchParams({ file: name }, { replace: true });
+    return name;
+  };
+
+  const deleteAndLeave = (id: string) => {
+    deleteFile(id);
+    if (id === activeId) setSearchParams({}, { replace: true });
+  };
 
   // PDF export uses the browser's print dialog ("Save as PDF"). While printing, switch the preview
   // to the light print theme and use the filename as the document title (Chrome's default file name).
@@ -120,8 +177,7 @@ const EditorWorkspace = ({ sharedDocument }: { sharedDocument: SharedDocument })
     const originalTitle = document.title;
     const beforePrint = () => {
       previewRef.current?.classList.add("pdf-export");
-      const name = (pdfFilenameRef.current.trim() || "document").replace(/\.pdf$/i, "");
-      document.title = name;
+      document.title = safeName();
     };
     const afterPrint = () => {
       previewRef.current?.classList.remove("pdf-export");
@@ -136,168 +192,123 @@ const EditorWorkspace = ({ sharedDocument }: { sharedDocument: SharedDocument })
     };
   }, []);
 
-  useEffect(() => {
-    const shareId = sharedDocument.shareId;
-    if (!shareId) return;
-
-    const controller = new AbortController();
-    const loadSharedDocument = async () => {
-      try {
-        const response = await fetch(
-          shareApiUrl(`/shares/${encodeURIComponent(shareId)}`),
-          { signal: controller.signal },
-        );
-        if (response.status === 404) throw new Error("This shared document could not be found.");
-        if (!response.ok) throw new Error("Could not load this shared document. Try again later.");
-
-        const data: unknown = await response.json();
-        if (
-          typeof data !== "object" ||
-          data === null ||
-          !("markdown" in data) ||
-          typeof data.markdown !== "string"
-        ) {
-          throw new Error("The share service returned an invalid document.");
-        }
-
-        setSharedMarkdown(data.markdown);
-      } catch (error) {
-        if (error instanceof DOMException && error.name === "AbortError") return;
-        setLoadShareError(error instanceof Error ? error.message : "Could not load this shared document.");
-      } finally {
-        if (!controller.signal.aborted) setShareLoading(false);
-      }
-    };
-
-    void loadSharedDocument();
-    return () => controller.abort();
-  }, [sharedDocument.shareId]);
-
-  const saveContent = () => localStorage.setItem("MARKDOWN", markdown);
-
-  const clearEditor = () => {
-    setMarkdown("");
-    localStorage.removeItem("MARKDOWN");
+  const downloadMarkdown = () => {
+    const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${safeName()}.md`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    notify(`Downloaded ${safeName()}.md`);
   };
 
-  const createShareUrl = async () => {
-    setSharing(true);
-    setShareError("");
-    setShareUrl("");
+  const downloadZip = () => {
+    if (!session) return;
+    const entries: Record<string, Uint8Array> = {};
+    for (const file of files) entries[`${file.name}.md`] = strToU8(textFor(session.doc, file.id).toString());
+    const url = URL.createObjectURL(new Blob([zipSync(entries)], { type: "application/zip" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${roomCode}.zip`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    notify(`Downloaded ${roomCode}.zip (${files.length} files)`);
+  };
 
-    // Same content as the last successful share: reuse that link instead of calling the API again.
-    if (lastShareRef.current?.markdown === markdown) {
-      setShareUrl(lastShareRef.current.url);
-      setSharing(false);
-      return;
-    }
+  const copyMarkdown = async () => notify((await copyText(markdown)) ? "Markdown copied to clipboard" : "Copy failed");
 
-    try {
-      const response = await fetch(shareApiUrl("/shares"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ markdown }),
-      });
-      if (!response.ok) {
-        const data: unknown = await response.json().catch(() => null);
-        const message =
-          typeof data === "object" && data !== null && "error" in data && typeof data.error === "string"
-            ? data.error
-            : "Could not create a share link. Try again later.";
-        throw new Error(message);
-      }
-
-      const data: unknown = await response.json();
-      if (
-        typeof data !== "object" ||
-        data === null ||
-        !("id" in data) ||
-        typeof data.id !== "string" ||
-        !isShareId(data.id)
-      ) {
-        throw new Error("The share service returned an invalid link.");
-      }
-
-      const url = new URL(`/share/${data.id}`, window.location.origin).toString();
-      lastShareRef.current = { markdown, url };
-      setShareUrl(url);
-    } catch (error) {
-      setShareError(error instanceof Error ? error.message : "Could not create a share link.");
-    } finally {
-      setSharing(false);
-    }
+  const openSession = (tab: "session" | "join") => {
+    setSessionTab(tab);
+    setSessionOpen(true);
   };
 
   const resizeEditor = (clientX: number) => {
     const bounds = workspaceRef.current?.getBoundingClientRect();
     if (!bounds) return;
-    const availableWidth = bounds.width - 8;
-    const percentage = ((clientX - bounds.left) / availableWidth) * 100;
-    setEditorWidth(Math.min(75, Math.max(25, percentage)));
+    setEditorPct(clampPct(((clientX - bounds.left) / (bounds.width - 10)) * 100));
   };
 
-  const exportPDF = () => window.print();
+  const lines = markdown ? markdown.split("\n").length : 0;
+  const words = markdown.trim() ? markdown.trim().split(/\s+/).length : 0;
+  const roomProblem = status === "missing" || status === "error";
 
   return (
     <div className="app-shell flex h-screen flex-col overflow-hidden bg-background">
       <Header
-        saveContent={saveContent}
-        clearEditor={clearEditor}
-        exportPDF={exportPDF}
-        exporting={false}
-        pdfFilename={pdfFilename}
-        setPdfFilename={setPdfFilename}
-        createShareUrl={createShareUrl}
-        shareUrl={shareUrl}
-        shareError={shareError}
-        sharing={sharing}
-        sharedView={sharedDocument.isShared}
+        files={files}
+        activeId={activeId}
+        onSelectFile={selectFile}
+        onAddFile={addAndSelect}
+        onRenameFile={renameAndFollow}
+        onDeleteFile={deleteAndLeave}
+        roomCode={roomCode}
+        onExportPdf={() => window.print()}
+        onDownloadMarkdown={downloadMarkdown}
+        onCopyMarkdown={() => void copyMarkdown()}
+        onDownloadZip={downloadZip}
+        onOpenSession={openSession}
+        onNewSession={() => navigate(`/${randomCode()}`)}
+        editorPct={editorPct}
+        setEditorPct={setEditorPct}
       />
 
-      {!sharedDocument.isShared && <div className="mobile-tabs flex shrink-0 border-b border-border md:hidden">
-        <button
-          onClick={() => setActiveTab("editor")}
-          className={`flex-1 py-2.5 text-sm font-medium tracking-wide uppercase transition-all ${
-            activeTab === "editor"
-              ? "border-b-2 border-primary bg-surface-raised text-primary"
-              : "text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          Editor
-        </button>
-        <button
-          onClick={() => setActiveTab("preview")}
-          className={`flex-1 py-2.5 text-sm font-medium tracking-wide uppercase transition-all ${
-            activeTab === "preview"
-              ? "border-b-2 border-primary bg-surface-raised text-primary"
-              : "text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          Preview
-        </button>
-      </div>}
-
-      <main
-        ref={workspaceRef}
-        className="workspace-grid flex-1 overflow-hidden"
-      >
-        {!sharedDocument.isShared && (
-          <div
-            className={`workspace-panel h-full overflow-hidden ${activeTab === "editor" ? "block" : "hidden"} md:block`}
-            style={{ flexBasis: `${editorWidth}%` }}
+      <div className="mobile-tabs flex shrink-0 border-b border-border md:hidden">
+        {(["editor", "preview"] as const).map((tab) => (
+          <button
+            key={tab}
+            onClick={() => setActiveTab(tab)}
+            className={`flex-1 py-2 font-mono text-xs font-medium uppercase tracking-wider transition-colors ${
+              activeTab === tab ? "border-b-2 border-primary text-foreground" : "text-muted-foreground hover:text-foreground"
+            }`}
           >
-            <Editor markdown={markdown} setMarkdown={setMarkdown} />
+            {tab}
+          </button>
+        ))}
+      </div>
+
+      {roomProblem ? (
+        <main className="flex flex-1 flex-col items-center justify-center gap-4 bg-surface px-6 text-center">
+          <h1 className="text-lg font-semibold">{status === "missing" ? "Session not found" : "Can't open this session"}</h1>
+          <p className="max-w-md text-sm text-muted-foreground">
+            {status === "missing"
+              ? `The session “${roomCode}” has expired. Sessions are deleted after 24 hours without activity.`
+              : error}
+          </p>
+          <div className="flex gap-3">
+            <button onClick={() => openSession("join")} className="border border-border px-4 py-2 text-sm hover:bg-accent">Join another</button>
+            <Link to={`/${randomCode()}`} className="bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/85">New session</Link>
           </div>
-        )}
-        {!sharedDocument.isShared && (
+        </main>
+      ) : (
+        <main
+          ref={workspaceRef}
+          className={`workspace-grid flex-1 overflow-hidden ${isResizing ? "is-resizing" : ""}`}
+          style={{ "--editor-pct": editorPct } as CSSProperties}
+        >
+          <div
+            className={`workspace-panel editor-pane h-full overflow-hidden ${activeTab === "editor" ? "block" : "hidden"} md:block`}
+            {...(editorPct < 1 ? ({ inert: "" } as object) : {})}
+          >
+            {!sync ? (
+              <div className="flex h-full items-center justify-center bg-surface text-sm text-muted-foreground" role="status">
+                Joining session…
+              </div>
+            ) : (
+              <Editor onCursor={(line, column) => setCursor({ line, column })} sync={sync} />
+            )}
+          </div>
           <div
             className={`workspace-divider ${isResizing ? "is-resizing" : ""}`}
             role="separator"
-            aria-label="Resize editor and preview"
+            aria-label="Resize editor and preview. Double-click to reset."
             aria-orientation="vertical"
-            aria-valuemin={25}
-            aria-valuemax={75}
-            aria-valuenow={Math.round(editorWidth)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(editorPct)}
             aria-controls="markdown-preview"
             tabIndex={0}
             data-resizing={isResizing}
@@ -310,42 +321,60 @@ const EditorWorkspace = ({ sharedDocument }: { sharedDocument: SharedDocument })
             }}
             onPointerUp={() => setIsResizing(false)}
             onPointerCancel={() => setIsResizing(false)}
+            onDoubleClick={() => setEditorPct(50)}
             onKeyDown={(event) => {
               if (event.key === "ArrowLeft") {
                 event.preventDefault();
-                setEditorWidth((width) => Math.max(25, width - 5));
+                setEditorPct((pct) => clampPct(pct - 5));
               } else if (event.key === "ArrowRight") {
                 event.preventDefault();
-                setEditorWidth((width) => Math.min(75, width + 5));
+                setEditorPct((pct) => clampPct(pct + 5));
               }
             }}
           >
             <span className="workspace-divider-grip" />
           </div>
-        )}
-        <div
-          id="markdown-preview"
-          className={`workspace-panel h-full overflow-hidden ${sharedDocument.isShared || activeTab === "preview" ? "block" : "hidden"} md:block`}
-          style={{ flexBasis: sharedDocument.isShared ? "100%" : `calc(${100 - editorWidth}% - 8px)` }}
-        >
-          {sharedDocument.isShared && shareLoading ? (
-            <div className="flex h-full items-center justify-center bg-surface p-6 text-center text-sm text-muted-foreground" role="status">
-              Loading shared preview…
-            </div>
-          ) : sharedDocument.isShared && (loadShareError || sharedMarkdown === null) ? (
-            <div className="flex h-full items-center justify-center bg-surface p-6 text-center text-sm text-muted-foreground" role="alert">
-              {loadShareError || "This shared preview link is invalid or damaged."}
-            </div>
-          ) : (
-            <Preview
-              markdown={sharedDocument.isShared ? sharedMarkdown ?? "" : markdown}
-              parsedHtmlRef={parsedHtmlRef}
-              previewRef={previewRef}
-              sharedView={sharedDocument.isShared}
-            />
-          )}
-        </div>
-      </main>
+          <div
+            id="markdown-preview"
+            className={`workspace-panel preview-pane h-full overflow-hidden ${activeTab === "preview" ? "block" : "hidden"} md:block`}
+          >
+            {!session ? (
+              <div className="flex h-full items-center justify-center bg-surface-raised text-sm text-muted-foreground" role="status">
+                Loading session…
+              </div>
+            ) : (
+              <Preview markdown={markdown} previewRef={previewRef} />
+            )}
+          </div>
+        </main>
+      )}
+
+      <StatusBar
+        roomCode={roomCode}
+        status={status}
+        peers={peers}
+        me={me}
+        line={cursor.line}
+        column={cursor.column}
+        lines={lines}
+        words={words}
+        notice={notice || error}
+      />
+
+      <SessionDialog
+        open={sessionOpen}
+        onOpenChange={setSessionOpen}
+        tab={sessionTab}
+        setTab={setSessionTab}
+        roomCode={roomCode}
+        shareLink={`${window.location.origin}/${roomCode}${files.length > 1 && activeFile ? `?file=${encodeURIComponent(activeFile.name)}` : ""}`}
+        peers={peers}
+        me={me}
+        onJoin={(code) => {
+          setSessionOpen(false);
+          navigate(`/${code}`);
+        }}
+      />
     </div>
   );
 };

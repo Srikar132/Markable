@@ -23,3 +23,6 @@ server/data/
 *.njsproj
 *.sln
 *.sw?
+
+# Private Claude Code notes
+CLAUDE.local.md

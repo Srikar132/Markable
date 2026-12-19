@@ -1,46 +1,100 @@
-import { Textarea } from "@/components/ui/textarea";
+import { useEffect, useRef } from "react";
+import { defaultKeymap, indentWithTab } from "@codemirror/commands";
+import { markdown as markdownLanguage } from "@codemirror/lang-markdown";
+import { HighlightStyle, bracketMatching, syntaxHighlighting } from "@codemirror/language";
+import { EditorState } from "@codemirror/state";
+import {
+  EditorView,
+  drawSelection,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+  placeholder,
+} from "@codemirror/view";
+import { tags as t } from "@lezer/highlight";
+import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
+import * as Y from "yjs";
+import type { Awareness } from "y-protocols/awareness";
 
-const Editor = ({
-  markdown,
-  setMarkdown,
-}: {
-  markdown: string;
-  setMarkdown: React.Dispatch<React.SetStateAction<string>>;
-}) => {
-  const wordCount = markdown.trim() ? markdown.trim().split(/\s+/).length : 0;
-  const lineCount = markdown ? markdown.split("\n").length : 0;
+const theme = EditorView.theme(
+  {
+    "&": { height: "100%", backgroundColor: "hsl(var(--surface))", color: "hsl(var(--foreground))", fontSize: "13.5px" },
+    ".cm-scroller": { fontFamily: "'JetBrains Mono', 'Courier New', monospace", lineHeight: "1.7", overflow: "auto" },
+    ".cm-content": { padding: "10px 0", caretColor: "hsl(var(--primary))" },
+    ".cm-line": { padding: "0 16px 0 10px" },
+    "&.cm-focused": { outline: "none" },
+    ".cm-gutters": {
+      backgroundColor: "hsl(var(--surface))",
+      color: "hsl(var(--muted-foreground) / 0.7)",
+      border: "none",
+      borderRight: "1px solid hsl(var(--border) / 0.5)",
+    },
+    ".cm-lineNumbers .cm-gutterElement": { padding: "0 10px 0 14px", minWidth: "36px" },
+    ".cm-activeLine": { backgroundColor: "hsl(var(--foreground) / 0.04)" },
+    ".cm-activeLineGutter": { backgroundColor: "transparent", color: "hsl(var(--foreground))" },
+    ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": {
+      backgroundColor: "hsl(var(--primary) / 0.32) !important",
+    },
+    ".cm-cursor": { borderLeftColor: "hsl(var(--primary))", borderLeftWidth: "2px" },
+    ".cm-placeholder": { color: "hsl(var(--muted-foreground))" },
+  },
+  { dark: true },
+);
 
-  return (
-    <div className="editor-panel flex h-full flex-col overflow-hidden bg-surface">
-      {/* Panel label */}
-      <div className="panel-label flex shrink-0 items-center justify-between border-b border-border px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          <span className="h-1.5 w-1.5 rounded-full bg-primary"></span>
-          <span className="text-xs font-medium uppercase tracking-widest text-muted-foreground">
-            Editor
-          </span>
-        </div>
-        <div className="flex items-center gap-3 text-xs text-muted-foreground">
-          <span>{lineCount} lines</span>
-          <span>{wordCount} words</span>
-        </div>
-      </div>
+const highlight = HighlightStyle.define([
+  { tag: t.heading1, color: "#c77dff", fontStyle: "italic", fontWeight: "700" },
+  { tag: [t.heading2, t.heading3, t.heading4, t.heading5, t.heading6], color: "#c77dff", fontStyle: "italic" },
+  { tag: t.strong, color: "#e8bf6a", fontWeight: "700" },
+  { tag: t.emphasis, fontStyle: "italic", color: "#d19a66" },
+  { tag: t.strikethrough, textDecoration: "line-through", color: "#8b8b94" },
+  { tag: t.link, color: "#6ea0ff" },
+  { tag: t.url, color: "#6ea0ff", textDecoration: "underline" },
+  { tag: t.monospace, color: "#6aab73" },
+  { tag: t.quote, color: "#8b8b94", fontStyle: "italic" },
+  { tag: [t.processingInstruction, t.meta, t.contentSeparator], color: "#7a7e85" },
+]);
 
-      {/* Textarea */}
-      <Textarea
-        className="h-full w-full flex-1 resize-none rounded-none border-none bg-surface p-5 text-sm leading-relaxed text-foreground shadow-none outline-none
-          font-['JetBrains_Mono',_'Courier_New',_monospace]
-          sm:p-6 placeholder:text-muted-foreground
-          focus-visible:ring-0 focus-visible:ring-offset-0
-          focus:border-none focus:outline-none
-          caret-primary selection:bg-primary/30"
-        value={markdown}
-        onChange={(e) => setMarkdown(e.target.value)}
-        placeholder="# Start writing your markdown here...&#10;&#10;**Bold**, *italic*, `code`, and more."
-        spellCheck={false}
-      />
-    </div>
-  );
+export type EditorSync = { ytext: Y.Text; awareness: Awareness };
+
+const Editor = ({ sync, onCursor }: { sync: EditorSync; onCursor: (line: number, column: number) => void }) => {
+  const host = useRef<HTMLDivElement>(null);
+  const onCursorRef = useRef(onCursor);
+  onCursorRef.current = onCursor;
+
+  useEffect(() => {
+    if (!host.current) return;
+
+    const state = EditorState.create({
+      doc: sync.ytext.toString(),
+      extensions: [
+        lineNumbers(),
+        highlightActiveLineGutter(),
+        highlightActiveLine(),
+        drawSelection(),
+        bracketMatching(),
+        markdownLanguage(),
+        syntaxHighlighting(highlight),
+        theme,
+        EditorView.lineWrapping,
+        placeholder("# Start writing your markdown here…"),
+        yCollab(sync.ytext, sync.awareness),
+        keymap.of([...yUndoManagerKeymap, ...defaultKeymap, indentWithTab]),
+        EditorView.updateListener.of((update) => {
+          if (update.selectionSet || update.docChanged) {
+            const head = update.state.selection.main.head;
+            const line = update.state.doc.lineAt(head);
+            onCursorRef.current(line.number, head - line.from + 1);
+          }
+        }),
+      ],
+    });
+
+    const editor = new EditorView({ state, parent: host.current });
+    return () => editor.destroy();
+  }, [sync]);
+
+  return <div ref={host} className="editor-host h-full min-h-0 flex-1 overflow-hidden" />;
 };
 
 export default Editor;

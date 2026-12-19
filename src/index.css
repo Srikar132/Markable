@@ -17,28 +17,28 @@
 
 @layer base {
   :root {
-    --background: 220 6% 10%;
-    --foreground: 0 0% 93%;
-    --surface: 220 5% 13%;
-    --surface-raised: 220 5% 16%;
-    --card: 220 5% 15%;
-    --card-foreground: 0 0% 93%;
-    --popover: 220 5% 16%;
-    --popover-foreground: 0 0% 93%;
-    --primary: 235 58% 64%;
+    --background: 225 6% 12%;
+    --foreground: 220 12% 88%;
+    --surface: 225 6% 12%;
+    --surface-raised: 225 6% 14%;
+    --card: 225 6% 16%;
+    --card-foreground: 220 12% 88%;
+    --popover: 225 6% 17%;
+    --popover-foreground: 220 12% 88%;
+    --primary: 220 86% 56%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 220 5% 19%;
-    --secondary-foreground: 0 0% 88%;
-    --muted: 220 5% 19%;
-    --muted-foreground: 220 5% 62%;
-    --accent: 220 5% 21%;
-    --accent-foreground: 0 0% 93%;
+    --secondary: 225 6% 19%;
+    --secondary-foreground: 220 12% 88%;
+    --muted: 225 6% 19%;
+    --muted-foreground: 225 6% 58%;
+    --accent: 225 6% 21%;
+    --accent-foreground: 220 12% 92%;
     --destructive: 0 84.2% 60.2%;
     --destructive-foreground: 0 0% 98%;
-    --border: 220 5% 23%;
-    --input: 220 5% 23%;
-    --ring: 235 58% 64%;
-    --radius: 0.5rem;
+    --border: 225 6% 22%;
+    --input: 225 6% 22%;
+    --ring: 220 86% 56%;
+    --radius: 0.25rem;
   }
 }
 
@@ -62,39 +62,59 @@
   flex-shrink: 0;
 }
 
+/* Editor / preview widths: --editor-pct (0-100) is the editor's share of the width. */
+.editor-pane {
+  width: calc((100% - 10px) * var(--editor-pct, 50) / 100);
+  transition: width 220ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.preview-pane {
+  flex: 1 1 0;
+  width: auto;
+}
+.workspace-grid.is-resizing .editor-pane { transition: none; }
+.workspace-grid.is-resizing { cursor: col-resize; user-select: none; }
+
 .workspace-divider {
   position: relative;
   z-index: 1;
   display: none;
-  width: 8px;
-  flex: 0 0 8px;
+  width: 10px;
+  flex: 0 0 10px;
   align-items: center;
   justify-content: center;
   cursor: col-resize;
   touch-action: none;
   background: hsl(var(--background));
+  border-left: 1px solid hsl(var(--border));
+  border-right: 1px solid hsl(var(--border));
   transition: background-color 120ms ease;
 }
 
 .workspace-divider:hover,
 .workspace-divider:focus-visible,
 .workspace-divider[data-resizing="true"] {
-  background: hsl(var(--primary) / 0.18);
+  background: hsl(var(--primary) / 0.22);
   outline: none;
 }
 
 .workspace-divider-grip {
   width: 2px;
-  height: 32px;
+  height: 36px;
   border-radius: 1px;
-  background: hsl(var(--muted-foreground) / 0.5);
-  transition: background-color 120ms ease;
+  background: hsl(var(--muted-foreground) / 0.55);
+  transition: background-color 120ms ease, height 120ms ease;
 }
 
 .workspace-divider:hover .workspace-divider-grip,
 .workspace-divider:focus-visible .workspace-divider-grip,
 .workspace-divider[data-resizing="true"] .workspace-divider-grip {
   background: hsl(var(--primary));
+  height: 56px;
+}
+
+.file-tab {
+  background: hsl(var(--surface));
+  border-bottom: 2px solid hsl(var(--primary));
 }
 
 @media (min-width: 768px) {
@@ -102,7 +122,7 @@
 }
 
 @media (max-width: 767px) {
-  .workspace-panel { flex: 0 0 100% !important; }
+  .workspace-panel { flex: 0 0 100% !important; width: 100% !important; }
 }
 
 /* ═══════════════════════════════════════════════════
@@ -116,7 +136,8 @@
   color: #d4d4d8;
   background: hsl(var(--surface-raised));
   max-width: 100%;
-  overflow-x: auto;
+  min-width: 0;
+  overflow-x: hidden;
   overflow-wrap: break-word;
 }
 
@@ -135,6 +156,8 @@
   margin-top: 2.2em;
   margin-bottom: 0.65em;
 }
+
+.markdown-content :is(h1, h2, h3, h4, h5, h6) { scroll-margin-top: 1rem; }
 
 .markdown-content h1 {
   font-size: 2.1rem;
@@ -162,16 +185,16 @@
 }
 
 .markdown-content a {
-  color: #a5a9ff;
+  color: #6ea0ff;
   text-decoration: underline;
-  text-decoration-color: #7478bb;
+  text-decoration-color: #4f78c4;
   text-underline-offset: 3px;
   font-weight: 500;
   transition: color 0.15s, text-decoration-color 0.15s;
 }
 .markdown-content a:hover {
-  color: #c4c7ff;
-  text-decoration-color: #a5a9ff;
+  color: #a9c6ff;
+  text-decoration-color: #6ea0ff;
 }
 
 .markdown-content strong { font-weight: 700; color: #f4f4f5; }
@@ -190,12 +213,12 @@
   content: '▸';
   position: absolute;
   left: -1.3em;
-  color: #a5a9ff;
+  color: #6ea0ff;
   font-size: 0.75em;
   top: 0.35em;
 }
 .markdown-content ol { list-style: decimal; }
-.markdown-content ol li::marker { color: #a5a9ff; font-weight: 600; }
+.markdown-content ol li::marker { color: #6ea0ff; font-weight: 600; }
 .markdown-content li {
   margin-bottom: 0.35em;
   color: #c4c4ca;
@@ -215,13 +238,13 @@
   border-radius: 5px;
   border: 1px solid #444052;
   font-weight: 500;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* ── Code block wrapper (our custom renderer) ── */
 .code-block-wrapper {
   margin: 0 0 1.5em 0;
-  border-radius: 10px;
+  border-radius: 6px;
   overflow: hidden;
   border: 1px solid #34343a;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
@@ -236,23 +259,29 @@
   justify-content: space-between;
 }
 
-.code-block-dots {
-  display: flex;
-  gap: 6px;
+.code-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  padding: 0.2em 0.7em;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: #a1a1aa;
+  background: transparent;
+  border: 1px solid #3f3f46;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s, background-color 0.12s;
 }
-.code-block-dots span {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-}
-.code-block-dots span:nth-child(1) { background: #ff5f57; }
-.code-block-dots span:nth-child(2) { background: #febc2e; }
-.code-block-dots span:nth-child(3) { background: #28c840; }
+.code-copy-btn:hover { color: #f4f4f5; border-color: #6ea0ff; background: rgba(110, 160, 255, 0.12); }
+.code-copy-btn[data-state="copied"] { color: #4ade80; border-color: #4ade80; }
+.code-copy-btn[data-state="failed"] { color: #fb7185; border-color: #fb7185; }
 
 .code-lang-label {
   font-family: 'JetBrains Mono', monospace;
   font-size: 0.7rem;
-  color: #a5a9ff;
+  color: #6ea0ff;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -299,7 +328,7 @@
 /* ── Blockquote ── */
 .markdown-content blockquote {
   position: relative;
-  border-left: 3px solid #777be0;
+  border-left: 3px solid #3574f0;
   background: linear-gradient(to right, #25252c, #222226);
   margin: 0 0 1.4em 0;
   padding: 0.9em 1.3em 0.9em 1.4em;
@@ -312,22 +341,27 @@
   font-size: 0.97em;
 }
 
-/* ── Tables ── */
+/* ── Tables: only the table scrolls sideways, never the whole document ── */
+.markdown-content .table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0 0 1.5em 0;
+  border-radius: 8px;
+  border: 1px solid #3b3b40;
+}
 .markdown-content table {
   width: max-content;
   min-width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  margin: 0 0 1.5em 0;
+  margin: 0;
   font-size: 0.9rem;
-  border-radius: 10px;
-  border: 1px solid #3b3b40;
   table-layout: auto;
 }
 .markdown-content thead { background: #242429; }
 .markdown-content th {
   padding: 0.8em 1.1em;
-  min-width: 10rem;
+  min-width: 8rem;
   font-weight: 600;
   text-align: left;
   font-size: 0.78rem;
@@ -337,12 +371,16 @@
 }
 .markdown-content td {
   padding: 0.65em 1.1em;
-  min-width: 10rem;
+  min-width: 8rem;
   max-width: 32rem;
   border-top: 1px solid #34343a;
   color: #d4d4d8;
   vertical-align: top;
+  text-align: left;
 }
+/* Header and cells of a column always share one alignment (left unless the Markdown says otherwise). */
+.markdown-content :is(th, td)[align="center"] { text-align: center; }
+.markdown-content :is(th, td)[align="right"] { text-align: right; }
 .markdown-content tr:nth-child(even) td { background: #202024; }
 .markdown-content tr:hover td {
   background: #292930;
@@ -794,14 +832,21 @@
   }
 
   .workspace-panel:not(#markdown-preview),
-  .workspace-divider { display: none !important; }
+  .workspace-divider,
+  .tab-strip,
+  .status-bar,
+  .code-copy-btn,
+  [data-radix-popper-content-wrapper] { display: none !important; }
 
   #markdown-preview {
     display: block !important;
+    width: 100% !important;
     height: auto !important;
     overflow: visible !important;
     flex-basis: auto !important;
   }
+  .markdown-content { max-width: none !important; margin: 0 !important; padding: 0 !important; }
+  .table-scroll { overflow: visible !important; }
 
   .preview-panel,
   .preview-panel > div:last-child { height: auto !important; overflow: visible !important; }

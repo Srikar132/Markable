@@ -1,35 +1,95 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for Claude Code when working in this repository.
+
+## What this is
+
+Markable: a Markdown editor with live preview, live shared sessions (join by code), and PDF/Markdown export.
+Frontend (Vite SPA) deploys to Vercel. A small Express API in `server/` runs on an EC2 instance with MongoDB.
 
 ## Commands
 
 ```bash
-npm run dev       # start Vite dev server with HMR
-npm run build     # tsc -b && vite build
-npm run lint      # ESLint
-npm run preview   # preview production build
+npm ci && npm run dev      # frontend, http://localhost:5173 (proxies /api to 127.0.0.1:3001)
+npm run build              # tsc -b && vite build
+npm run lint               # ESLint (one known warning in components/ui/button.tsx)
+
+cd server && npm ci && npm run dev    # API on 127.0.0.1:3001, needs MONGODB_URI
+cd server && npm run build            # tsc
 ```
 
-No test framework configured.
+No test framework. Verify by building and exercising the running app/API.
 
-## Stack
+## Routes (React Router, `src/App.tsx`)
 
-React 18 + TypeScript + Vite. Tailwind CSS + shadcn/ui (Radix primitives). Marked + Highlight.js + DOMPurify for markdown rendering. Path alias `@` → `src/`.
+- `/` landing page, shown only to first-time visitors. Returning visitors are redirected to `/editor`
+  (flag `markable:visited` in localStorage). `/?home` always shows the landing page; logos link there.
+- `/editor` workspace. Draft is saved in `localStorage.MARKDOWN`.
+- `/:code` a session. Opens it if it exists (preview-only first, drag the rail to edit); if the code is new, the session is
+  created on the spot, seeded with the old local draft (`localStorage.MARKDOWN`) or the guide, in split view.
+  Everyone with the code edits live (Yjs over WebSocket). Reserved codes (`editor`, `share`, `api`, ...) are not sessions.
+- A session holds several `.md` files (tabs). Active file is `?file=<name>` (omitted when there is one file).
+  Data model in the Y.Doc: `order` (Y.Array of file ids), `names` (Y.Map id -> name without ".md"), one Y.Text per file:
+  id `main` uses text `md` (so pre-multi-file rooms migrate automatically as `document.md`), others use `f:<id>`.
+- Landing "Open editor" and returning visitors go to `/<random 8-char code>`.
 
-## Architecture
+## Frontend
 
-Single-page markdown editor. State lives in `App.tsx` as a single `useState` string, persisted to `localStorage.MARKDOWN`.
+React 18, TypeScript, Tailwind, shadcn/ui (Radix). Markdown: marked + highlight.js + DOMPurify.
+Path alias `@` -> `src/`.
 
-**Data flow:** user types → `Editor` textarea → App state → `Preview` renders sanitized HTML
+- `src/App.tsx` routes, `EditorWorkspace` (state, layout, export, session)
+- `src/components/` `Editor` (CodeMirror 6 + y-codemirror.next), `Preview`, `Header` (Export dropdown, layout buttons),
+  `StatusBar`, `SessionDialog` (start/join), `LandingPage`
+- `src/lib/markdown.ts` marked renderer (heading slugs, code copy button, scrollable tables); `src/lib/room.ts` session hook
+- `src/index.css` all markdown/preview styles and the print stylesheet
+- `VITE_SHARE_API_URL` base URL of the API (falls back to `/api`)
 
-Key files:
-- `src/App.tsx` — root state, grid layout (1-col mobile / 2-col desktop)
-- `src/components/Editor.tsx` — textarea, controlled input
-- `src/components/Preview.tsx` — marked.Renderer + highlight.js + DOMPurify → `dangerouslySetInnerHTML`
-- `src/components/Header.tsx` — save (drawer) + clear (alert-dialog) actions with hover tooltips
-- `src/lib/utils.ts` — default markdown guide shown to new users
+**PDF export** = `window.print()` ("Save as PDF"). A `beforeprint` handler adds the `pdf-export` class to the
+preview and sets `document.title` to the filename. Print CSS (end of `index.css`) hides everything but the
+preview and forces a light theme. Do not reintroduce html2pdf: it froze the tab and produced no file on long docs.
 
-## Styling
+**Layout**: `--editor-pct` (0-100) is the editor's share of the width; rail drag, arrow keys and the three header
+buttons (editor / split / preview) only change widths, nothing is hidden or unmounted.
 
-Dark mode via Tailwind `class` strategy. Custom CSS vars for colors in `index.css`. Markdown preview styles (code blocks, blockquotes, headings) also in `index.css`, not component-scoped.
+**Live sessions**: `useRoom` does `GET /api/rooms/:code`, and on 404 `POST /api/rooms` (409 = someone else created it, just join).
+Offline-first: the Y.Doc is persisted in IndexedDB (`markable:room:<code>`), so the editor/preview work with the server or
+WebSocket down; sync retries with backoff, on `online`, and when the server reports 4404 (expired room is recreated from the
+local copy). There is no local-only mode; the old `/editor` route and local autosave were removed.
+
+**Heading links**: headings get GitHub-style ids (`data-slug` -> `id` after DOMPurify); `Preview` scrolls to `location.hash`
+once the heading exists (session content arrives late).
+
+## Share API (`server/src/index.ts`)
+
+Express 5 + `ws` + Yjs + MongoDB driver. Binds `127.0.0.1:3001`.
+
+- `GET /api/health`
+- `POST /api/rooms` body `{ code, markdown? }` (code `^[a-z0-9][a-z0-9_-]{2,39}$`, markdown max 200 KB) -> `{ code }`, 409 if taken,
+  429 after 30 creations/hour/IP. Unknown-code lookups (GET and WS 4404) are limited to 30 per 10 min per IP (429).
+- `GET /api/rooms/:code` -> 200 or 404
+- `WS /api/ws/:code` y-websocket protocol (sync + awareness); closes with 4404 if the room does not exist, 4429 if full.
+
+Storage rules:
+- Collection `markable.rooms`: `{ _id: code, state (Yjs update), createdAt, updatedAt }`. Y.Text name is `md`.
+- TTL index on `updatedAt`, 24h of inactivity. Activity (connect, edits, 30 min heartbeat while connected) refreshes it.
+  GET/WS also reject docs older than 24h (the TTL sweep runs ~1/min).
+- Codes are first come, first served; everyone with the code can edit, so a code is effectively a password (the default random
+  code is ~79 bits; custom codes are only as strong as the user makes them). Rooms stay in memory while connected and are
+  persisted (debounced 2s, and on last disconnect/shutdown).
+- The old `shares` collection / `/api/shares` endpoints and `/share/:id`, `/editor` and `/s/:code` routes were removed; old links no longer work.
+- CORS (and the WebSocket `Origin` check) allow only origins in `WEB_ORIGIN` (comma separated).
+
+Env: `MONGODB_URI` (required), `MONGODB_DB` (default `markable`), `WEB_ORIGIN`, `HOST`, `PORT`.
+
+## Production
+
+The API runs on a shared EC2 instance behind Caddy with MongoDB in Docker; the frontend is on Vercel.
+Host details, deploy steps and the production layout are in `CLAUDE.local.md` (gitignored, private to this machine).
+If that file is missing, ask the user for the instance and access details. Never put hosts, IPs or secrets in this file.
+
+## Working agreements
+
+- Work in `E:\TechVault\Markable`. Commit to `main` only when the user asks.
+- Ask before anything outward-facing or hard to reverse (AWS security groups, Caddy reloads, DB deletes, pushes).
+- Test over the real HTTPS URL after deploying the API.

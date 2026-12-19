@@ -1,60 +1,87 @@
-import DOMPurify from "dompurify";
-import { marked } from "marked";
-import hljs from "highlight.js";
 import "highlight.js/styles/tokyo-night-dark.css";
-import { useEffect, useState, MutableRefObject, RefObject } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, type MouseEvent, type RefObject } from "react";
+import { copyText } from "@/lib/clipboard";
+import { renderMarkdown } from "@/lib/markdown";
 
-const Preview = ({
-  markdown,
-  parsedHtmlRef,
-  previewRef,
-  sharedView = false,
-}: {
-  markdown: string;
-  parsedHtmlRef: MutableRefObject<string>;
-  previewRef: RefObject<HTMLDivElement>;
-  sharedView?: boolean;
-}) => {
-  const [parsed, setParsed] = useState<string>("");
+const findAnchor = (root: HTMLElement, hash: string) => {
+  let id = hash.replace(/^#/, "");
+  try {
+    id = decodeURIComponent(id);
+  } catch {
+    // keep the raw value
+  }
+  return id ? root.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`) : null;
+};
 
-  useEffect(() => {
-    const renderer = new marked.Renderer();
-    renderer.code = function ({ text, lang }) {
-      const language = lang && hljs.getLanguage(lang) ? lang : "plaintext";
-      const highlightedCode = hljs.highlight(text, { language }).value;
-      const label = lang ?? "text";
-      return `<div class="code-block-wrapper">
-          <div class="code-block-header">
-            <div class="code-block-dots"><span></span><span></span><span></span></div>
-            <span class="code-lang-label">${label}</span>
-          </div>
-          <pre><code class="hljs language-${language}">${highlightedCode}</code></pre>
-        </div>`;
-    };
-    marked.setOptions({ renderer });
-  }, []);
-
-  useEffect(() => {
-    const html = DOMPurify.sanitize(marked(markdown) as string);
-    setParsed(html);
-    parsedHtmlRef.current = html;
-  }, [markdown, parsedHtmlRef]);
-
+const Preview = ({ markdown, previewRef }: { markdown: string; previewRef: RefObject<HTMLDivElement> }) => {
+  const deferred = useDeferredValue(markdown);
+  const html = useMemo(() => renderMarkdown(deferred), [deferred]);
+  const hashHandled = useRef(false);
   const isEmpty = !markdown.trim();
 
-  return (
-    <div className={`preview-panel flex h-full flex-col overflow-hidden bg-background ${sharedView ? "" : "border-l border-border"}`}>
-      {!sharedView && (
-        <div className="panel-label flex shrink-0 items-center justify-between border-b border-border bg-surface px-4 py-2.5">
-          <div className="flex items-center gap-2">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-            <span className="text-xs font-medium uppercase tracking-widest text-muted-foreground">Preview</span>
-          </div>
-          <span className="text-xs text-muted-foreground">Live</span>
-        </div>
-      )}
+  const scrollToHash = useCallback(
+    (hash: string, behavior: ScrollBehavior) => {
+      const root = previewRef.current;
+      if (!root) return false;
+      const target = findAnchor(root, hash);
+      if (!target) return false;
+      target.scrollIntoView({ block: "start", behavior });
+      return true;
+    },
+    [previewRef],
+  );
 
-      <div className="min-h-0 flex-1 overflow-auto">
+  // Headings get their ids after sanitizing; then jump to the URL's #hash once its heading exists
+  // (content may arrive late, e.g. after a live session syncs).
+  useEffect(() => {
+    const root = previewRef.current;
+    if (!root) return;
+    root.querySelectorAll<HTMLElement>("[data-slug]").forEach((el) => {
+      el.id = el.dataset.slug ?? "";
+    });
+    if (!hashHandled.current && window.location.hash) {
+      hashHandled.current = scrollToHash(window.location.hash, "auto");
+    }
+  }, [html, previewRef, scrollToHash]);
+
+  useEffect(() => {
+    const onHashChange = () => scrollToHash(window.location.hash, "smooth");
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [scrollToHash]);
+
+  const onClick = (event: MouseEvent<HTMLDivElement>) => {
+    const element = event.target as HTMLElement;
+
+    const copyButton = element.closest<HTMLElement>("[data-copy-code]");
+    if (copyButton) {
+      const code = copyButton.closest(".code-block-wrapper")?.querySelector("pre code")?.textContent ?? "";
+      void copyText(code).then((ok) => {
+        const label = copyButton.querySelector("span");
+        if (!label) return;
+        label.textContent = ok ? "Copied" : "Failed";
+        copyButton.dataset.state = ok ? "copied" : "failed";
+        window.setTimeout(() => {
+          label.textContent = "Copy";
+          delete copyButton.dataset.state;
+        }, 1600);
+      });
+      return;
+    }
+
+    const link = element.closest<HTMLAnchorElement>("a[href^='#']");
+    if (link) {
+      const hash = link.getAttribute("href") ?? "";
+      if (scrollToHash(hash, "smooth")) {
+        event.preventDefault();
+        window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${hash}`);
+      }
+    }
+  };
+
+  return (
+    <div className="preview-panel flex h-full min-w-0 flex-col overflow-hidden bg-surface-raised">
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
         {isEmpty ? (
           <div className="flex h-full select-none flex-col items-center justify-center text-muted-foreground">
             <p className="text-sm font-medium">Nothing to preview yet</p>
@@ -63,8 +90,9 @@ const Preview = ({
         ) : (
           <div
             ref={previewRef}
-            className={`markdown-content min-h-full bg-surface-raised p-6 sm:p-8 lg:p-10 ${sharedView ? "" : "border border-border"}`}
-            dangerouslySetInnerHTML={{ __html: parsed }}
+            onClick={onClick}
+            className="markdown-content mx-auto min-h-full max-w-[920px] p-6 sm:p-8 lg:px-12 lg:py-10"
+            dangerouslySetInnerHTML={{ __html: html }}
           />
         )}
       </div>

@@ -1,12 +1,20 @@
-import { createHash, randomUUID } from "node:crypto";
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
 import express, { type ErrorRequestHandler } from "express";
-import { MongoClient, MongoServerError } from "mongodb";
+import { Binary, MongoClient, MongoServerError } from "mongodb";
+import { WebSocket, WebSocketServer } from "ws";
+import * as Y from "yjs";
+import * as awarenessProtocol from "y-protocols/awareness";
+import * as syncProtocol from "y-protocols/sync";
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
 
-interface ShareDocument {
+/** One live document, stored as a Yjs state under a user-chosen code. */
+interface RoomDocument {
   _id: string;
-  markdown: string;
-  contentHash?: string;
+  state: Binary;
   createdAt: Date;
+  updatedAt: Date;
 }
 
 const app = express();
@@ -16,9 +24,9 @@ const mongoUri = process.env.MONGODB_URI;
 if (!mongoUri) {
   throw new Error("MONGODB_URI must be set.");
 }
-const shareTtlSeconds = 24 * 60 * 60;
+const roomTtlSeconds = 24 * 60 * 60; // inactivity window
 const mongo = new MongoClient(mongoUri);
-const shares = mongo.db(process.env.MONGODB_DB ?? "markable").collection<ShareDocument>("shares");
+const rooms = mongo.db(process.env.MONGODB_DB ?? "markable").collection<RoomDocument>("rooms");
 const allowedOrigins = new Set(
   (process.env.WEB_ORIGIN ?? "http://localhost:5173")
     .split(",")
@@ -26,9 +34,20 @@ const allowedOrigins = new Set(
     .filter(Boolean),
 );
 const maxMarkdownBytes = 200 * 1024;
-const shareIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const maxDocChars = 400_000; // live edits past this size are refused (connection closed)
+const maxConnectionsPerRoom = 50;
+const maxConnections = 500;
+const codePattern = /^[a-z0-9][a-z0-9_-]{2,39}$/;
+// Codes that would collide with site paths (keep in sync with src/lib/room.ts).
+const reservedCodes = new Set(["editor", "share", "api", "assets", "static", "home", "new", "admin"]);
+const validCode = (code: string) => codePattern.test(code) && !reservedCodes.has(code);
+const TEXT_NAME = "md";
+
+const messageSync = 0;
+const messageAwareness = 1;
 
 app.disable("x-powered-by");
+app.set("trust proxy", "loopback");
 app.use((request, response, next) => {
   const origin = request.get("origin");
   if (origin && !allowedOrigins.has(origin)) {
@@ -52,66 +71,243 @@ app.use((request, response, next) => {
 });
 app.use(express.json({ limit: "256kb" }));
 
+const cutoff = () => new Date(Date.now() - roomTtlSeconds * 1000);
+
+// ───────────────────────── Room registry (in memory, backed by MongoDB) ─────────────────────────
+
+interface Room {
+  code: string;
+  doc: Y.Doc;
+  awareness: awarenessProtocol.Awareness;
+  conns: Map<WebSocket, Set<number>>;
+  saveTimer: NodeJS.Timeout | null;
+  closeTimer: NodeJS.Timeout | null;
+}
+
+const liveRooms = new Map<string, Room>();
+const loading = new Map<string, Promise<Room | null>>();
+
+const persist = async (room: Room) => {
+  if (room.saveTimer) {
+    clearTimeout(room.saveTimer);
+    room.saveTimer = null;
+  }
+  const state = Buffer.from(Y.encodeStateAsUpdate(room.doc));
+  await rooms.updateOne({ _id: room.code }, { $set: { state: new Binary(state), updatedAt: new Date() } });
+};
+
+const schedulePersist = (room: Room) => {
+  if (room.saveTimer) return;
+  room.saveTimer = setTimeout(() => {
+    persist(room).catch((error) => console.error("Persisting room failed:", error));
+  }, 2000);
+};
+
+const send = (ws: WebSocket, message: Uint8Array) => {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  ws.send(message, (error) => {
+    if (error) ws.close();
+  });
+};
+
+const hydrate = (code: string, state: Uint8Array): Room => {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, state);
+  const awareness = new awarenessProtocol.Awareness(doc);
+  awareness.setLocalState(null); // the server itself is not a participant
+  const room: Room = { code, doc, awareness, conns: new Map(), saveTimer: null, closeTimer: null };
+
+  doc.on("update", (update: Uint8Array, origin: unknown) => {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageSync);
+    syncProtocol.writeUpdate(encoder, update);
+    const message = encoding.toUint8Array(encoder);
+    room.conns.forEach((_ids, conn) => send(conn, message));
+    let totalChars = 0;
+    doc.share.forEach((type) => {
+      totalChars += type._length;
+    });
+    if (totalChars > maxDocChars && origin instanceof WebSocket) origin.close(1009, "Document too large");
+    schedulePersist(room);
+  });
+
+  awareness.on(
+    "update",
+    ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
+      if (origin instanceof WebSocket) {
+        const owned = room.conns.get(origin);
+        if (owned) {
+          added.forEach((id) => owned.add(id));
+          removed.forEach((id) => owned.delete(id));
+        }
+      }
+      const changed = added.concat(updated, removed);
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, messageAwareness);
+      encoding.writeVarUint8Array(encoder, awarenessProtocol.encodeAwarenessUpdate(awareness, changed));
+      const message = encoding.toUint8Array(encoder);
+      room.conns.forEach((_ids, conn) => send(conn, message));
+    },
+  );
+
+  liveRooms.set(code, room);
+  return room;
+};
+
+/** Returns the live room, loading it from MongoDB if needed. Null when the code does not exist (or expired). */
+const getRoom = (code: string): Promise<Room | null> => {
+  const live = liveRooms.get(code);
+  if (live) return Promise.resolve(live);
+  const pending = loading.get(code);
+  if (pending) return pending;
+
+  const promise = (async () => {
+    const stored = await rooms.findOne({ _id: code, updatedAt: { $gt: cutoff() } });
+    if (!stored) return null;
+    return liveRooms.get(code) ?? hydrate(code, stored.state.buffer);
+  })().finally(() => loading.delete(code));
+  loading.set(code, promise);
+  return promise;
+};
+
+const releaseIfEmpty = (room: Room) => {
+  if (room.conns.size > 0 || room.closeTimer) return;
+  // Keep an idle room in memory briefly so quick reconnects are instant.
+  room.closeTimer = setTimeout(() => {
+    room.closeTimer = null;
+    if (room.conns.size > 0) return;
+    persist(room)
+      .catch((error) => console.error("Persisting room failed:", error))
+      .finally(() => {
+        if (room.conns.size === 0) {
+          liveRooms.delete(room.code);
+          room.awareness.destroy();
+          room.doc.destroy();
+        }
+      });
+  }, 30_000);
+};
+
+// ───────────────────────── REST: create / check a code ─────────────────────────
+
+const createLog = new Map<string, number[]>();
+const rateLimited = (ip: string) => {
+  const now = Date.now();
+  const recent = (createLog.get(ip) ?? []).filter((time) => now - time < 60 * 60 * 1000);
+  recent.push(now);
+  createLog.set(ip, recent);
+  return recent.length > 30;
+};
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, times] of createLog) {
+    if (times.every((time) => now - time >= 60 * 60 * 1000)) createLog.delete(ip);
+  }
+}, 10 * 60 * 1000).unref();
+
+// Failed lookups (unknown codes) are limited per IP so codes can't be enumerated.
+const missLog = new Map<string, number[]>();
+const missWindowMs = 10 * 60 * 1000;
+const maxMisses = 30;
+const tooManyMisses = (ip: string) => {
+  const now = Date.now();
+  return (missLog.get(ip) ?? []).filter((time) => now - time < missWindowMs).length >= maxMisses;
+};
+const recordMiss = (ip: string) => {
+  const now = Date.now();
+  const recent = (missLog.get(ip) ?? []).filter((time) => now - time < missWindowMs);
+  recent.push(now);
+  missLog.set(ip, recent);
+};
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, times] of missLog) {
+    if (times.every((time) => now - time >= missWindowMs)) missLog.delete(ip);
+  }
+}, missWindowMs).unref();
+const upgradeIp = (request: IncomingMessage) => {
+  const forwarded = request.headers["x-forwarded-for"];
+  const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(",")[0]?.trim();
+  const remote = request.socket.remoteAddress ?? "unknown";
+  // Only trust the header when the peer is our local reverse proxy.
+  return first && /^(127\.|::1$|::ffff:127\.)/.test(remote) ? first : remote;
+};
+
 app.get("/api/health", (_request, response) => {
   response.json({ status: "ok" });
 });
 
-app.post("/api/shares", async (request, response) => {
-  const markdown: unknown = request.body?.markdown;
-  if (typeof markdown !== "string" || markdown.trim().length === 0) {
-    response.status(400).json({ error: "Markdown must not be empty." });
+app.get("/api/rooms/:code", async (request, response) => {
+  const ip = request.ip ?? "unknown";
+  if (tooManyMisses(ip)) {
+    response.status(429).json({ error: "Too many unknown codes tried. Wait a few minutes." });
     return;
   }
+  const code = request.params.code.toLowerCase();
+  if (!validCode(code)) {
+    recordMiss(ip);
+    response.status(404).json({ error: "Session not found." });
+    return;
+  }
+  const exists = liveRooms.has(code) || (await rooms.countDocuments({ _id: code, updatedAt: { $gt: cutoff() } }, { limit: 1 })) > 0;
+  if (!exists) {
+    recordMiss(ip);
+    response.status(404).json({ error: "Session not found." });
+    return;
+  }
+  response.setHeader("Cache-Control", "no-store");
+  response.json({ code });
+});
 
+app.post("/api/rooms", async (request, response) => {
+  const code: unknown = typeof request.body?.code === "string" ? request.body.code.trim().toLowerCase() : undefined;
+  const markdown: unknown = request.body?.markdown ?? "";
+  if (typeof code !== "string" || !validCode(code)) {
+    response
+      .status(400)
+      .json({ error: "Use 3–40 characters: letters, numbers, dashes or underscores. No spaces." });
+    return;
+  }
+  if (typeof markdown !== "string") {
+    response.status(400).json({ error: "Markdown must be text." });
+    return;
+  }
   if (Buffer.byteLength(markdown, "utf8") > maxMarkdownBytes) {
     response.status(413).json({ error: "Markdown must be 200 KB or smaller." });
     return;
   }
+  if (rateLimited(request.ip ?? "unknown")) {
+    response.status(429).json({ error: "Too many sessions created. Try again later." });
+    return;
+  }
 
-  // Identical content maps to one document. A repeat post returns the existing id and must not
-  // extend its lifetime, so third parties cannot keep someone else's share alive.
-  const contentHash = createHash("sha256").update(markdown, "utf8").digest("hex");
-  // An expired document the TTL sweep hasn't removed yet must not be handed out again.
-  await shares.deleteOne({ contentHash, createdAt: { $lte: new Date(Date.now() - shareTtlSeconds * 1000) } });
-  const upsertShare = () =>
-    shares.findOneAndUpdate(
-      { contentHash },
-      { $setOnInsert: { _id: randomUUID(), markdown, contentHash, createdAt: new Date() } },
-      { upsert: true, returnDocument: "after" },
-    );
+  // A code whose session expired but was not yet swept by the TTL monitor is free again.
+  await rooms.deleteOne({ _id: code, updatedAt: { $lte: cutoff() } });
+  if (liveRooms.has(code)) {
+    response.status(409).json({ error: "That code is already taken. Pick another." });
+    return;
+  }
 
-  let share;
+  const doc = new Y.Doc();
+  doc.getText(TEXT_NAME).insert(0, markdown);
+  const now = new Date();
   try {
-    share = await upsertShare();
+    await rooms.insertOne({
+      _id: code,
+      state: new Binary(Buffer.from(Y.encodeStateAsUpdate(doc))),
+      createdAt: now,
+      updatedAt: now,
+    });
   } catch (error) {
-    // Two identical requests can race on the unique index; the retry then finds the winner.
     if (error instanceof MongoServerError && error.code === 11000) {
-      share = await upsertShare();
-    } else {
-      throw error;
+      response.status(409).json({ error: "That code is already taken. Pick another." });
+      return;
     }
+    throw error;
+  } finally {
+    doc.destroy();
   }
-  if (!share) throw new Error("Share upsert returned no document.");
-  response.status(201).json({ id: share._id });
-});
-
-app.get("/api/shares/:id", async (request, response) => {
-  const { id } = request.params;
-  if (!shareIdPattern.test(id)) {
-    response.status(404).json({ error: "Shared document not found." });
-    return;
-  }
-
-  // The TTL monitor only sweeps about once a minute, so also reject expired documents here.
-  const oldestValid = new Date(Date.now() - shareTtlSeconds * 1000);
-  const stored = await shares.findOne({ _id: id, createdAt: { $gt: oldestValid } });
-  if (!stored) {
-    response.status(404).json({ error: "Shared document not found." });
-    return;
-  }
-
-  response.setHeader("Cache-Control", "public, max-age=60");
-  response.json({ markdown: stored.markdown });
+  response.status(201).json({ code });
 });
 
 app.use((_request, response) => {
@@ -134,26 +330,171 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, _n
 };
 app.use(handleError);
 
+// ───────────────────────── WebSocket: /api/ws/:code ─────────────────────────
+
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error("PORT must be an integer between 1 and 65535.");
 }
 
 await mongo.connect();
-await shares.createIndex({ createdAt: 1 }, { expireAfterSeconds: shareTtlSeconds });
-// Partial so documents created before dedupe existed (no contentHash) don't collide.
-await shares.createIndex(
-  { contentHash: 1 },
-  { unique: true, partialFilterExpression: { contentHash: { $exists: true } } },
-);
+await rooms.createIndex({ updatedAt: 1 }, { expireAfterSeconds: roomTtlSeconds });
 
 const server = app.listen(port, host, () => {
-  console.log(`Markable share API listening on http://${host}:${port}`);
+  console.log(`Markable API listening on http://${host}:${port}`);
 });
 
-const shutdown = () => {
-  server.close(() => {
-    void mongo.close().finally(() => process.exit(0));
+const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+let totalConnections = 0;
+
+const reject = (socket: Duplex, status: string) => {
+  socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+  socket.destroy();
+};
+
+server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+  const url = new URL(request.url ?? "/", "http://localhost");
+  const match = /^\/api\/ws\/([^/]+)$/.exec(url.pathname);
+  if (!match) {
+    reject(socket, "404 Not Found");
+    return;
+  }
+  const origin = request.headers.origin;
+  if (origin && !allowedOrigins.has(origin)) {
+    reject(socket, "403 Forbidden");
+    return;
+  }
+  if (totalConnections >= maxConnections) {
+    reject(socket, "503 Service Unavailable");
+    return;
+  }
+  const ip = upgradeIp(request);
+  if (tooManyMisses(ip)) {
+    reject(socket, "429 Too Many Requests");
+    return;
+  }
+  let code: string;
+  try {
+    code = decodeURIComponent(match[1]).toLowerCase();
+  } catch {
+    reject(socket, "400 Bad Request");
+    return;
+  }
+  wss.handleUpgrade(request, socket, head, (ws) => {
+    void connect(ws, code, ip);
   });
+});
+
+const connect = async (ws: WebSocket, code: string, ip: string) => {
+  totalConnections += 1;
+  ws.on("close", () => {
+    totalConnections -= 1;
+  });
+  ws.binaryType = "arraybuffer";
+
+  // Queue messages that arrive while the room loads from MongoDB.
+  const queued: ArrayBuffer[] = [];
+  let handler: ((data: ArrayBuffer) => void) | null = null;
+  ws.on("message", (data: ArrayBuffer) => (handler ? handler(data) : queued.push(data)));
+
+  let room: Room | null = null;
+  try {
+    room = validCode(code) ? await getRoom(code) : null;
+  } catch (error) {
+    console.error("Loading room failed:", error);
+    ws.close(1011, "Server error");
+    return;
+  }
+  if (!room) {
+    recordMiss(ip);
+    ws.close(4404, "Session not found");
+    return;
+  }
+  if (room.conns.size >= maxConnectionsPerRoom) {
+    ws.close(4429, "Session is full");
+    return;
+  }
+  const live = room;
+  if (live.closeTimer) {
+    clearTimeout(live.closeTimer);
+    live.closeTimer = null;
+  }
+  live.conns.set(ws, new Set());
+  void rooms.updateOne({ _id: live.code }, { $set: { updatedAt: new Date() } }).catch(() => undefined);
+
+  handler = (data) => {
+    try {
+      const decoder = decoding.createDecoder(new Uint8Array(data));
+      const type = decoding.readVarUint(decoder);
+      if (type === messageSync) {
+        const encoder = encoding.createEncoder();
+        encoding.writeVarUint(encoder, messageSync);
+        syncProtocol.readSyncMessage(decoder, encoder, live.doc, ws);
+        if (encoding.length(encoder) > 1) send(ws, encoding.toUint8Array(encoder));
+      } else if (type === messageAwareness) {
+        awarenessProtocol.applyAwarenessUpdate(live.awareness, decoding.readVarUint8Array(decoder), ws);
+      }
+    } catch (error) {
+      console.error("Bad websocket message:", error);
+    }
+  };
+  queued.splice(0).forEach(handler);
+
+  ws.on("close", () => {
+    const owned = live.conns.get(ws);
+    live.conns.delete(ws);
+    if (owned && owned.size > 0) {
+      awarenessProtocol.removeAwarenessStates(live.awareness, Array.from(owned), null);
+    }
+    releaseIfEmpty(live);
+  });
+
+  // Heartbeat so dead peers (closed laptops, dropped networks) get cleaned up.
+  let alive = true;
+  ws.on("pong", () => {
+    alive = true;
+  });
+  const ping = setInterval(() => {
+    if (!alive) {
+      ws.terminate();
+      return;
+    }
+    alive = false;
+    ws.ping();
+  }, 30_000);
+  ws.on("close", () => clearInterval(ping));
+
+  // Handshake: sync step 1 + current awareness.
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageSync);
+  syncProtocol.writeSyncStep1(encoder, live.doc);
+  send(ws, encoding.toUint8Array(encoder));
+  const states = live.awareness.getStates();
+  if (states.size > 0) {
+    const awarenessEncoder = encoding.createEncoder();
+    encoding.writeVarUint(awarenessEncoder, messageAwareness);
+    encoding.writeVarUint8Array(
+      awarenessEncoder,
+      awarenessProtocol.encodeAwarenessUpdate(live.awareness, Array.from(states.keys())),
+    );
+    send(ws, encoding.toUint8Array(awarenessEncoder));
+  }
+};
+
+// Active rooms count as "in use": refresh their expiry every 30 minutes.
+setInterval(() => {
+  const codes = Array.from(liveRooms.keys());
+  if (codes.length === 0) return;
+  rooms.updateMany({ _id: { $in: codes } }, { $set: { updatedAt: new Date() } }).catch(() => undefined);
+}, 30 * 60 * 1000).unref();
+
+const shutdown = () => {
+  wss.clients.forEach((client) => client.close(1001, "Server restarting"));
+  server.close(() => {
+    Promise.allSettled(Array.from(liveRooms.values()).map(persist)).finally(() => {
+      void mongo.close().finally(() => process.exit(0));
+    });
+  });
+  setTimeout(() => process.exit(0), 8000).unref();
 };
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);

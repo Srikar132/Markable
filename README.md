@@ -6,9 +6,9 @@ Markable is a focused Markdown editor with a live preview, read-only sharing, an
 
 - `/` — product landing page
 - `/editor` — Markdown workspace
-- `/share/:id` — read-only rendered document
+- `/:code` — live session: opens it, or creates it when the code is new (synced in real time)
 
-React Router handles client-side routes. `vercel.json` rewrites direct requests to the SPA entry point so `/editor` and `/share/:id` work when opened directly or refreshed.
+React Router handles client-side routes. `vercel.json` rewrites direct requests to the SPA entry point so `/:code` works when opened directly or refreshed.
 
 Drafts are saved in browser `localStorage`. Share links use random UUIDs backed by the Express API and MongoDB; shares are deleted automatically 24 hours after creation (TTL index). Legacy Base64 share links are no longer supported.
 
@@ -33,11 +33,12 @@ Vite proxies `/api` to `http://127.0.0.1:3001`. Set `SHARE_API_PROXY_TARGET` to 
 
 ## Share API on EC2
 
-The TypeScript/Express API is under `server/`. It binds to `127.0.0.1:3001` by default, stores each share in MongoDB (`MONGODB_URI`, database `markable`) with a 24-hour TTL, and exposes:
+The TypeScript/Express API is under `server/`. It binds to `127.0.0.1:3001` by default, stores live sessions in MongoDB (`MONGODB_URI`, database `markable`, collection `rooms`, 24 hours of inactivity TTL), syncs them over WebSockets (Yjs), and exposes:
 
 - `GET /api/health`
-- `POST /api/shares` — validates and stores Markdown, returning a random UUID.
-- `GET /api/shares/:id` — retrieves a shared document.
+- `POST /api/rooms` — creates a session under a chosen code, optionally seeded with Markdown.
+- `GET /api/rooms/:code` — checks that a session exists.
+- `WS /api/ws/:code` — live document sync. Make sure your reverse proxy forwards WebSocket upgrades (Caddy does by default; Nginx needs `proxy_set_header Upgrade`/`Connection`).
 
 ### One-time EC2 setup
 
@@ -107,4 +108,4 @@ mkdir -p ./data
 HOST=127.0.0.1 PORT=3001 WEB_ORIGIN=https://your-site.example MONGODB_URI=mongodb://127.0.0.1:27017/markable npm start
 ```
 
-`npm start` stays in the foreground. Expiry is handled by a MongoDB TTL index on `createdAt` (24 hours); the `GET` route also hides expired documents because the TTL sweep runs about once a minute. For document-specific social link previews, render `/share/:id` with server/edge-generated Open Graph metadata.
+Idle sessions expire through a MongoDB TTL index on `updatedAt` (24 hours of inactivity); lookups also reject expired rooms because the TTL sweep runs about once a minute.
