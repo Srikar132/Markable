@@ -103,6 +103,7 @@ const softStateBytes = 4 * 1024 * 1024;
 const hardStateBytes = 5 * 1024 * 1024;
 const maxStoredBytes = 12 * 1024 * 1024; // MongoDB documents are limited to 16 MB
 const smallMessageBytes = 1024;
+const maxStep1PerConnection = 5;
 const maxAwarenessBytes = 8 * 1024;
 
 const persist = async (room: Room) => {
@@ -127,8 +128,14 @@ const schedulePersist = (room: Room) => {
   }, 2000);
 };
 
+const maxBufferedBytes = 8 * 1024 * 1024;
+
 const send = (ws: WebSocket, message: Uint8Array) => {
   if (ws.readyState !== WebSocket.OPEN) return;
+  if (ws.bufferedAmount > maxBufferedBytes) {
+    ws.close(1013, "Too slow");
+    return;
+  }
   ws.send(message, (error) => {
     if (error) ws.close();
   });
@@ -445,6 +452,7 @@ const connect = async (ws: WebSocket, code: string, ip: string) => {
   live.conns.set(ws, new Set());
   void rooms.updateOne({ _id: live.code }, { $set: { updatedAt: new Date() } }).catch(() => undefined);
 
+  let step1Count = 0;
   handler = (data) => {
     try {
       const decoder = decoding.createDecoder(new Uint8Array(data));
@@ -455,7 +463,15 @@ const connect = async (ws: WebSocket, code: string, ip: string) => {
         // by real applied updates, so no-op frames cannot inflate it.
         const peek = decoding.createDecoder(new Uint8Array(data));
         decoding.readVarUint(peek);
-        if (decoding.readVarUint(peek) !== syncProtocol.messageYjsSyncStep1) {
+        if (decoding.readVarUint(peek) === syncProtocol.messageYjsSyncStep1) {
+          // Each step 1 makes the server compute and send a diff, so a connection only gets a few (normal
+          // clients send exactly one, right after connecting).
+          step1Count += 1;
+          if (step1Count > maxStep1PerConnection) {
+            ws.close(1008, "Too many sync requests");
+            return;
+          }
+        } else {
           const size = data.byteLength;
           const small = size < smallMessageBytes;
           const overChars = totalChars(live.doc) + size > maxDocChars && !(small && totalChars(live.doc) <= maxDocChars * 1.05);
@@ -468,6 +484,15 @@ const connect = async (ws: WebSocket, code: string, ip: string) => {
         const encoder = encoding.createEncoder();
         encoding.writeVarUint(encoder, messageSync);
         syncProtocol.readSyncMessage(decoder, encoder, live.doc, ws);
+        // Updates whose dependencies we don't have are buffered by Yjs without being applied (so they never
+        // show up in the size estimate). Drop them and make the client resync from scratch.
+        const store = live.doc.store;
+        if (store.pendingStructs !== null || store.pendingDs !== null) {
+          store.pendingStructs = null;
+          store.pendingDs = null;
+          ws.close(1008, "Out-of-order update");
+          return;
+        }
         if (encoding.length(encoder) > 1) send(ws, encoding.toUint8Array(encoder));
       } else if (type === messageAwareness) {
         if (data.byteLength > maxAwarenessBytes) return;
