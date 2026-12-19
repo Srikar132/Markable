@@ -179,12 +179,14 @@ export function useRoom(code: string, getSeed: () => string) {
       const next: Peer[] = [];
       awareness.getStates().forEach((state, clientId) => {
         if (clientId === doc.clientID) return;
-        const user = state.user as { name?: unknown; color?: unknown } | undefined;
-        if (!user || typeof user !== "object") return;
+        const user = (typeof state.user === "object" && state.user !== null ? state.user : {}) as {
+          name?: unknown;
+          color?: unknown;
+        };
         // Remote data: only plain names and strict hex colors ever reach the DOM or CSS (including the
-        // editor's remote-cursor styles, which read this same state).
-        const name = typeof user.name === "string" ? user.name.replace(/[^\p{L}\p{N} _.-]/gu, "").trim().slice(0, 40) : "";
-        if (!name) return;
+        // editor's remote-cursor styles, which read this same state). Always rewritten, never skipped.
+        const name =
+          (typeof user.name === "string" ? user.name.replace(/[^\p{L}\p{N} _.-]/gu, "").trim().slice(0, 40) : "") || "Guest";
         const color = typeof user.color === "string" && /^#[0-9a-f]{6}$/i.test(user.color) ? user.color : "#888888";
         state.user = { name, color, colorLight: `${color}33` };
         next.push({ clientId, name, color, typing: state.typing === true });

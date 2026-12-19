@@ -82,6 +82,10 @@ interface Room {
   conns: Map<WebSocket, Set<number>>;
   saveTimer: NodeJS.Timeout | null;
   closeTimer: NodeJS.Timeout | null;
+  /** Running estimate of the encoded state size: exact after load/persist, plus every accepted message since. */
+  bytes: number;
+  /** Set when the real state outgrew the hard cap: no further writes are accepted. */
+  locked: boolean;
 }
 
 const liveRooms = new Map<string, Room>();
@@ -95,7 +99,8 @@ const totalChars = (doc: Y.Doc) => {
   return total;
 };
 
-const maxStateBytes = 8 * 1024 * 1024;
+const maxStateBytes = 4 * 1024 * 1024; // hard cap on the encoded document (all files, names, tombstones)
+const maxAwarenessBytes = 8 * 1024;
 
 const persist = async (room: Room) => {
   if (room.saveTimer) {
@@ -103,8 +108,13 @@ const persist = async (room: Room) => {
     room.saveTimer = null;
   }
   const state = Buffer.from(Y.encodeStateAsUpdate(room.doc));
+  room.bytes = state.byteLength;
   if (state.byteLength > maxStateBytes) {
-    console.error(`Room ${room.code} state is ${state.byteLength} bytes; not persisting.`);
+    // Should be unreachable (growth is refused up front). Keep the room in memory, stop accepting writes
+    // and disconnect writers rather than silently dropping persistence.
+    console.error(`Room ${room.code} state is ${state.byteLength} bytes; locking room.`);
+    room.locked = true;
+    room.conns.forEach((_ids, conn) => conn.close(1009, "Room too large"));
     return;
   }
   await rooms.updateOne({ _id: room.code }, { $set: { state: new Binary(state), updatedAt: new Date() } });
@@ -129,7 +139,7 @@ const hydrate = (code: string, state: Uint8Array): Room => {
   Y.applyUpdate(doc, state);
   const awareness = new awarenessProtocol.Awareness(doc);
   awareness.setLocalState(null); // the server itself is not a participant
-  const room: Room = { code, doc, awareness, conns: new Map(), saveTimer: null, closeTimer: null };
+  const room: Room = { code, doc, awareness, conns: new Map(), saveTimer: null, closeTimer: null, bytes: state.byteLength, locked: false };
 
   doc.on("update", (update: Uint8Array) => {
     const encoder = encoding.createEncoder();
@@ -441,15 +451,20 @@ const connect = async (ws: WebSocket, code: string, ip: string) => {
       if (type === messageSync) {
         // Refuse growth past the cap BEFORE applying it. Small messages get a 5% grace so deletions still work.
         const total = totalChars(live.doc);
-        if (total + data.byteLength > maxDocChars && !(data.byteLength < 1024 && total <= maxDocChars * 1.05)) {
+        const small = data.byteLength < 1024;
+        const overChars = total + data.byteLength > maxDocChars && !(small && total <= maxDocChars * 1.05);
+        const overBytes = live.bytes + data.byteLength > maxStateBytes && !(small && live.bytes <= maxStateBytes * 1.05);
+        if (live.locked || overChars || overBytes) {
           ws.close(1009, "Document too large");
           return;
         }
+        live.bytes += data.byteLength;
         const encoder = encoding.createEncoder();
         encoding.writeVarUint(encoder, messageSync);
         syncProtocol.readSyncMessage(decoder, encoder, live.doc, ws);
         if (encoding.length(encoder) > 1) send(ws, encoding.toUint8Array(encoder));
       } else if (type === messageAwareness) {
+        if (data.byteLength > maxAwarenessBytes) return;
         awarenessProtocol.applyAwarenessUpdate(live.awareness, decoding.readVarUint8Array(decoder), ws);
       }
     } catch (error) {
