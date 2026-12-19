@@ -9,12 +9,18 @@ export const sanitizeName = (raw: string) => raw.replace(/[\\/:*?"<>|.]/g, "").t
 const readFiles = (session: RoomSession): FileEntry[] => {
   const names = fileNames(session.doc);
   const seen = new Set<string>();
+  const usedNames = new Set<string>();
   const out: FileEntry[] = [];
   // Concurrent edits can list an id twice; the first occurrence wins.
   for (const id of fileOrder(session.doc).toArray()) {
     if (seen.has(id) || !names.has(id)) continue;
     seen.add(id);
-    out.push({ id, name: names.get(id) || "untitled" });
+    // Names come from other participants: never trust them (no path separators or dots), keep them unique.
+    const base = sanitizeName(names.get(id) ?? "") || "untitled";
+    let name = base;
+    for (let n = 2; usedNames.has(name.toLowerCase()); n += 1) name = `${base}-${n}`;
+    usedNames.add(name.toLowerCase());
+    out.push({ id, name });
   }
   return out;
 };

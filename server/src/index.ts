@@ -87,12 +87,26 @@ interface Room {
 const liveRooms = new Map<string, Room>();
 const loading = new Map<string, Promise<Room | null>>();
 
+const totalChars = (doc: Y.Doc) => {
+  let total = 0;
+  doc.share.forEach((type) => {
+    total += type._length;
+  });
+  return total;
+};
+
+const maxStateBytes = 8 * 1024 * 1024;
+
 const persist = async (room: Room) => {
   if (room.saveTimer) {
     clearTimeout(room.saveTimer);
     room.saveTimer = null;
   }
   const state = Buffer.from(Y.encodeStateAsUpdate(room.doc));
+  if (state.byteLength > maxStateBytes) {
+    console.error(`Room ${room.code} state is ${state.byteLength} bytes; not persisting.`);
+    return;
+  }
   await rooms.updateOne({ _id: room.code }, { $set: { state: new Binary(state), updatedAt: new Date() } });
 };
 
@@ -117,17 +131,12 @@ const hydrate = (code: string, state: Uint8Array): Room => {
   awareness.setLocalState(null); // the server itself is not a participant
   const room: Room = { code, doc, awareness, conns: new Map(), saveTimer: null, closeTimer: null };
 
-  doc.on("update", (update: Uint8Array, origin: unknown) => {
+  doc.on("update", (update: Uint8Array) => {
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, messageSync);
     syncProtocol.writeUpdate(encoder, update);
     const message = encoding.toUint8Array(encoder);
     room.conns.forEach((_ids, conn) => send(conn, message));
-    let totalChars = 0;
-    doc.share.forEach((type) => {
-      totalChars += type._length;
-    });
-    if (totalChars > maxDocChars && origin instanceof WebSocket) origin.close(1009, "Document too large");
     schedulePersist(room);
   });
 
@@ -227,10 +236,14 @@ setInterval(() => {
 }, missWindowMs).unref();
 const upgradeIp = (request: IncomingMessage) => {
   const forwarded = request.headers["x-forwarded-for"];
-  const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(",")[0]?.trim();
+  const chain = (Array.isArray(forwarded) ? forwarded.join(",") : (forwarded ?? ""))
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
   const remote = request.socket.remoteAddress ?? "unknown";
-  // Only trust the header when the peer is our local reverse proxy.
-  return first && /^(127\.|::1$|::ffff:127\.)/.test(remote) ? first : remote;
+  // Only trust the header when the peer is our local reverse proxy, and then only the LAST entry:
+  // that is the address the proxy itself saw. Earlier entries are client-supplied and spoofable.
+  return chain.length > 0 && /^(127\.|::1$|::ffff:127\.)/.test(remote) ? chain[chain.length - 1] : remote;
 };
 
 app.get("/api/health", (_request, response) => {
@@ -426,6 +439,12 @@ const connect = async (ws: WebSocket, code: string, ip: string) => {
       const decoder = decoding.createDecoder(new Uint8Array(data));
       const type = decoding.readVarUint(decoder);
       if (type === messageSync) {
+        // Refuse growth past the cap BEFORE applying it. Small messages get a 5% grace so deletions still work.
+        const total = totalChars(live.doc);
+        if (total + data.byteLength > maxDocChars && !(data.byteLength < 1024 && total <= maxDocChars * 1.05)) {
+          ws.close(1009, "Document too large");
+          return;
+        }
         const encoder = encoding.createEncoder();
         encoding.writeVarUint(encoder, messageSync);
         syncProtocol.readSyncMessage(decoder, encoder, live.doc, ws);
