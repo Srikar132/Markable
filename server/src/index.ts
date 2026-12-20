@@ -1,5 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+import { createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import express, { type ErrorRequestHandler } from "express";
 import { Binary, MongoClient, MongoServerError } from "mongodb";
 import { WebSocket, WebSocketServer } from "ws";
@@ -15,6 +16,12 @@ interface RoomDocument {
   state: Binary;
   createdAt: Date;
   updatedAt: Date;
+  /** The room is deleted at this time; every activity pushes it `ttlDays` into the future. */
+  expiresAt: Date;
+  /** Days of inactivity before deletion: 1, 2 or 3 (missing = 1). */
+  ttlDays?: number;
+  /** "salt:hash" (scrypt, hex). Missing = no password. */
+  passwordHash?: string;
 }
 
 const app = express();
@@ -24,7 +31,9 @@ const mongoUri = process.env.MONGODB_URI;
 if (!mongoUri) {
   throw new Error("MONGODB_URI must be set.");
 }
-const roomTtlSeconds = 24 * 60 * 60; // inactivity window
+const dayMs = 24 * 60 * 60 * 1000;
+const allowedTtlDays = [1, 2, 3];
+const expiryFor = (ttlDays: number) => new Date(Date.now() + ttlDays * dayMs);
 const mongo = new MongoClient(mongoUri);
 const rooms = mongo.db(process.env.MONGODB_DB ?? "markable").collection<RoomDocument>("rooms");
 const allowedOrigins = new Set(
@@ -45,6 +54,7 @@ const TEXT_NAME = "md";
 
 const messageSync = 0;
 const messageAwareness = 1;
+const messageAuth = 2; // first message on a password-protected room: access token as a string
 
 app.disable("x-powered-by");
 app.set("trust proxy", "loopback");
@@ -58,8 +68,8 @@ app.use((request, response, next) => {
   if (origin) {
     response.setHeader("Access-Control-Allow-Origin", origin);
     response.setHeader("Vary", "Origin");
-    response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    response.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    response.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS");
+    response.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
   }
 
   if (request.method === "OPTIONS") {
@@ -71,7 +81,41 @@ app.use((request, response, next) => {
 });
 app.use(express.json({ limit: "256kb" }));
 
-const cutoff = () => new Date(Date.now() - roomTtlSeconds * 1000);
+// ───────────────────────── Passwords ─────────────────────────
+
+const scryptAsync = (password: string, salt: Buffer) =>
+  new Promise<Buffer>((resolve, reject) => {
+    scrypt(password, salt, 32, (error, key) => (error ? reject(error) : resolve(key)));
+  });
+
+const hashPassword = async (password: string) => {
+  const salt = randomBytes(16);
+  return `${salt.toString("hex")}:${(await scryptAsync(password, salt)).toString("hex")}`;
+};
+
+const verifyPassword = async (password: string, stored: string) => {
+  const [saltHex, hashHex] = stored.split(":");
+  if (!saltHex || !hashHex) return false;
+  const expected = Buffer.from(hashHex, "hex");
+  const actual = await scryptAsync(password, Buffer.from(saltHex, "hex"));
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+};
+
+/** Access token for a protected room: HMAC keyed by the stored hash, so it dies when the password changes. */
+const tokenFor = (code: string, passwordHash: string) =>
+  createHmac("sha256", passwordHash).update(`room:${code}`).digest("hex");
+
+const tokenValid = (code: string, passwordHash: string | undefined, token: unknown) => {
+  if (!passwordHash) return true;
+  if (typeof token !== "string") return false;
+  const expected = Buffer.from(tokenFor(code, passwordHash));
+  const given = Buffer.from(token);
+  return expected.length === given.length && timingSafeEqual(expected, given);
+};
+
+const bearer = (header: string | undefined) => (header?.startsWith("Bearer ") ? header.slice(7).trim() : undefined);
+const maxPasswordLength = 100;
+const minPasswordLength = 4;
 
 // ───────────────────────── Room registry (in memory, backed by MongoDB) ─────────────────────────
 
@@ -80,11 +124,15 @@ interface Room {
   doc: Y.Doc;
   awareness: awarenessProtocol.Awareness;
   conns: Map<WebSocket, Set<number>>;
+  ttlDays: number;
+  passwordHash: string | undefined;
   saveTimer: NodeJS.Timeout | null;
   closeTimer: NodeJS.Timeout | null;
   /** Encoded state size: exact after load/persist, plus the real size of every update applied since. */
   bytes: number;
 }
+
+const normalizeTtl = (value: unknown) => (typeof value === "number" && allowedTtlDays.includes(value) ? value : 1);
 
 const liveRooms = new Map<string, Room>();
 const loading = new Map<string, Promise<Room | null>>();
@@ -118,7 +166,10 @@ const persist = async (room: Room) => {
     console.error(`Room ${room.code} state is ${state.byteLength} bytes; not overwriting the stored copy.`);
     return;
   }
-  await rooms.updateOne({ _id: room.code }, { $set: { state: new Binary(state), updatedAt: new Date() } });
+  await rooms.updateOne(
+    { _id: room.code },
+    { $set: { state: new Binary(state), updatedAt: new Date(), expiresAt: expiryFor(room.ttlDays) } },
+  );
 };
 
 const schedulePersist = (room: Room) => {
@@ -141,12 +192,22 @@ const send = (ws: WebSocket, message: Uint8Array) => {
   });
 };
 
-const hydrate = (code: string, state: Uint8Array): Room => {
+const hydrate = (code: string, state: Uint8Array, meta: Pick<Room, "ttlDays" | "passwordHash">): Room => {
   const doc = new Y.Doc();
   Y.applyUpdate(doc, state);
   const awareness = new awarenessProtocol.Awareness(doc);
   awareness.setLocalState(null); // the server itself is not a participant
-  const room: Room = { code, doc, awareness, conns: new Map(), saveTimer: null, closeTimer: null, bytes: state.byteLength };
+  const room: Room = {
+    code,
+    doc,
+    awareness,
+    conns: new Map(),
+    ttlDays: meta.ttlDays,
+    passwordHash: meta.passwordHash,
+    saveTimer: null,
+    closeTimer: null,
+    bytes: state.byteLength,
+  };
 
   doc.on("update", (update: Uint8Array) => {
     room.bytes += update.byteLength;
@@ -189,9 +250,12 @@ const getRoom = (code: string): Promise<Room | null> => {
   if (pending) return pending;
 
   const promise = (async () => {
-    const stored = await rooms.findOne({ _id: code, updatedAt: { $gt: cutoff() } });
+    const stored = await rooms.findOne({ _id: code, expiresAt: { $gt: new Date() } });
     if (!stored) return null;
-    return liveRooms.get(code) ?? hydrate(code, stored.state.buffer);
+    return (
+      liveRooms.get(code) ??
+      hydrate(code, stored.state.buffer, { ttlDays: normalizeTtl(stored.ttlDays), passwordHash: stored.passwordHash })
+    );
   })().finally(() => loading.delete(code));
   loading.set(code, promise);
   return promise;
@@ -268,6 +332,9 @@ app.get("/api/health", (_request, response) => {
   response.json({ status: "ok" });
 });
 
+/** The stored room, if it exists and has not expired. */
+const findRoom = (code: string) => rooms.findOne({ _id: code, expiresAt: { $gt: new Date() } });
+
 app.get("/api/rooms/:code", async (request, response) => {
   const ip = request.ip ?? "unknown";
   if (tooManyMisses(ip)) {
@@ -275,19 +342,118 @@ app.get("/api/rooms/:code", async (request, response) => {
     return;
   }
   const code = request.params.code.toLowerCase();
-  if (!validCode(code)) {
+  const stored = validCode(code) ? await findRoom(code) : null;
+  if (!stored) {
     recordMiss(ip);
     response.status(404).json({ error: "Session not found." });
     return;
   }
-  const exists = liveRooms.has(code) || (await rooms.countDocuments({ _id: code, updatedAt: { $gt: cutoff() } }, { limit: 1 })) > 0;
-  if (!exists) {
-    recordMiss(ip);
-    response.status(404).json({ error: "Session not found." });
-    return;
-  }
+  const live = liveRooms.get(code);
+  const passwordHash = live ? live.passwordHash : stored.passwordHash;
+  const ttlDays = live ? live.ttlDays : normalizeTtl(stored.ttlDays);
+  const authorized = tokenValid(code, passwordHash, bearer(request.get("authorization")));
   response.setHeader("Cache-Control", "no-store");
-  response.json({ code });
+  response.json({
+    code,
+    protected: Boolean(passwordHash),
+    authorized,
+    ...(authorized ? { ttlDays, expiresAt: stored.expiresAt.toISOString() } : {}),
+  });
+});
+
+// Exchange the room password for an access token (rate limited like unknown-code lookups).
+app.post("/api/rooms/:code/unlock", async (request, response) => {
+  const ip = request.ip ?? "unknown";
+  if (tooManyMisses(ip)) {
+    response.status(429).json({ error: "Too many attempts. Wait a few minutes." });
+    return;
+  }
+  const code = request.params.code.toLowerCase();
+  const password: unknown = request.body?.password;
+  const stored = validCode(code) ? await findRoom(code) : null;
+  if (!stored) {
+    recordMiss(ip);
+    response.status(404).json({ error: "Session not found." });
+    return;
+  }
+  const passwordHash = liveRooms.get(code)?.passwordHash ?? stored.passwordHash;
+  if (!passwordHash) {
+    response.json({ token: null });
+    return;
+  }
+  if (typeof password !== "string" || password.length > maxPasswordLength || !(await verifyPassword(password, passwordHash))) {
+    recordMiss(ip);
+    response.status(401).json({ error: "Wrong password." });
+    return;
+  }
+  response.json({ token: tokenFor(code, passwordHash) });
+});
+
+// Change the expiry window and/or the password. Needs access to the room (token when it is protected).
+app.patch("/api/rooms/:code/settings", async (request, response) => {
+  const ip = request.ip ?? "unknown";
+  const code = request.params.code.toLowerCase();
+  const stored = validCode(code) ? await findRoom(code) : null;
+  if (!stored) {
+    response.status(404).json({ error: "Session not found." });
+    return;
+  }
+  const live = liveRooms.get(code);
+  const currentHash = live ? live.passwordHash : stored.passwordHash;
+  if (!tokenValid(code, currentHash, bearer(request.get("authorization")))) {
+    response.status(401).json({ error: "Password required." });
+    return;
+  }
+  const body: unknown = request.body;
+  const ttlInput = typeof body === "object" && body !== null && "ttlDays" in body ? body.ttlDays : undefined;
+  const passwordInput = typeof body === "object" && body !== null && "password" in body ? body.password : undefined;
+  if (ttlInput !== undefined && !(typeof ttlInput === "number" && allowedTtlDays.includes(ttlInput))) {
+    response.status(400).json({ error: "Expiry must be 1, 2 or 3 days." });
+    return;
+  }
+  if (
+    passwordInput !== undefined &&
+    passwordInput !== null &&
+    (typeof passwordInput !== "string" || passwordInput.length < minPasswordLength || passwordInput.length > maxPasswordLength)
+  ) {
+    response.status(400).json({ error: `Password must be ${minPasswordLength}–${maxPasswordLength} characters.` });
+    return;
+  }
+  if (passwordInput !== undefined && rateLimited(ip)) {
+    response.status(429).json({ error: "Too many changes. Try again later." });
+    return;
+  }
+
+  const set: Partial<RoomDocument> = {};
+  const unset: Record<string, ""> = {};
+  const ttlDays = typeof ttlInput === "number" ? ttlInput : live ? live.ttlDays : normalizeTtl(stored.ttlDays);
+  set.ttlDays = ttlDays;
+  set.expiresAt = expiryFor(ttlDays);
+  set.updatedAt = new Date();
+  let passwordHash = currentHash;
+  if (typeof passwordInput === "string") {
+    passwordHash = await hashPassword(passwordInput);
+    set.passwordHash = passwordHash;
+  } else if (passwordInput === null) {
+    passwordHash = undefined;
+    unset.passwordHash = "";
+  }
+  await rooms.updateOne({ _id: code }, Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set });
+
+  if (live) {
+    live.ttlDays = ttlDays;
+    if (passwordInput !== undefined) {
+      live.passwordHash = passwordHash;
+      // Old tokens are void now: everyone connected has to come back in with the new password.
+      live.conns.forEach((_ids, conn) => conn.close(4401, "Password changed"));
+    }
+  }
+  response.json({
+    ttlDays,
+    expiresAt: set.expiresAt.toISOString(),
+    protected: Boolean(passwordHash),
+    token: passwordHash ? tokenFor(code, passwordHash) : null,
+  });
 });
 
 app.post("/api/rooms", async (request, response) => {
@@ -313,7 +479,7 @@ app.post("/api/rooms", async (request, response) => {
   }
 
   // A code whose session expired but was not yet swept by the TTL monitor is free again.
-  await rooms.deleteOne({ _id: code, updatedAt: { $lte: cutoff() } });
+  await rooms.deleteOne({ _id: code, expiresAt: { $lte: new Date() } });
   if (liveRooms.has(code)) {
     response.status(409).json({ error: "That code is already taken. Pick another." });
     return;
@@ -328,6 +494,8 @@ app.post("/api/rooms", async (request, response) => {
       state: new Binary(Buffer.from(Y.encodeStateAsUpdate(doc))),
       createdAt: now,
       updatedAt: now,
+      expiresAt: expiryFor(1),
+      ttlDays: 1,
     });
   } catch (error) {
     if (error instanceof MongoServerError && error.code === 11000) {
@@ -368,7 +536,12 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 
 await mongo.connect();
-await rooms.createIndex({ updatedAt: 1 }, { expireAfterSeconds: roomTtlSeconds });
+// Expiry is per room (`expiresAt`). Rooms from before that field existed get 24h after their last activity.
+await rooms.updateMany({ expiresAt: { $exists: false } }, [
+  { $set: { expiresAt: { $dateAdd: { startDate: "$updatedAt", unit: "day", amount: 1 } } } },
+]);
+await rooms.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+await rooms.dropIndex("updatedAt_1").catch(() => undefined); // the old fixed 24h sweep would delete 2-3 day rooms
 
 const server = app.listen(port, host, () => {
   console.log(`Markable API listening on http://${host}:${port}`);
@@ -425,7 +598,8 @@ const connect = async (ws: WebSocket, code: string, ip: string) => {
   // Queue messages that arrive while the room loads from MongoDB.
   const queued: ArrayBuffer[] = [];
   let handler: ((data: ArrayBuffer) => void) | null = null;
-  ws.on("message", (data: ArrayBuffer) => (handler ? handler(data) : queued.push(data)));
+  let gate: ((data: ArrayBuffer) => void) | null = null;
+  ws.on("message", (data: ArrayBuffer) => (gate ? gate(data) : handler ? handler(data) : queued.push(data)));
 
   let room: Room | null = null;
   try {
@@ -440,6 +614,40 @@ const connect = async (ws: WebSocket, code: string, ip: string) => {
     ws.close(4404, "Session not found");
     return;
   }
+  if (room.passwordHash) {
+    // Protected room: the access token is the first message (type 2), never part of the URL. Until it checks out
+    // the socket gets nothing (no sync, no awareness) and is not part of the room.
+    const provided = await new Promise<string | null>((resolve) => {
+      const timer = setTimeout(() => resolve(null), 5000);
+      const finish = (value: string | null) => {
+        clearTimeout(timer);
+        gate = null;
+        resolve(value);
+      };
+      ws.once("close", () => finish(null));
+      const consume = (data: ArrayBuffer) => {
+        try {
+          const decoder = decoding.createDecoder(new Uint8Array(data));
+          if (decoding.readVarUint(decoder) === messageAuth) {
+            finish(decoding.readVarString(decoder));
+            return;
+          }
+        } catch {
+          finish(null);
+          return;
+        }
+        // The client's first sync message can race ahead of the token: hold it (bounded) until we know.
+        if (queued.length >= 20) finish(null);
+        else queued.push(data);
+      };
+      gate = consume;
+      queued.splice(0).forEach((data) => gate?.(data));
+    });
+    if (provided === null || ws.readyState !== WebSocket.OPEN || !tokenValid(code, room.passwordHash, provided)) {
+      ws.close(4401, "Password required");
+      return;
+    }
+  }
   if (room.conns.size >= maxConnectionsPerRoom) {
     ws.close(4429, "Session is full");
     return;
@@ -450,7 +658,9 @@ const connect = async (ws: WebSocket, code: string, ip: string) => {
     live.closeTimer = null;
   }
   live.conns.set(ws, new Set());
-  void rooms.updateOne({ _id: live.code }, { $set: { updatedAt: new Date() } }).catch(() => undefined);
+  void rooms
+    .updateOne({ _id: live.code }, { $set: { updatedAt: new Date(), expiresAt: expiryFor(live.ttlDays) } })
+    .catch(() => undefined);
 
   let step1Count = 0;
   handler = (data) => {
@@ -551,9 +761,11 @@ const connect = async (ws: WebSocket, code: string, ip: string) => {
 
 // Active rooms count as "in use": refresh their expiry every 30 minutes.
 setInterval(() => {
-  const codes = Array.from(liveRooms.keys());
-  if (codes.length === 0) return;
-  rooms.updateMany({ _id: { $in: codes } }, { $set: { updatedAt: new Date() } }).catch(() => undefined);
+  for (const room of liveRooms.values()) {
+    rooms
+      .updateOne({ _id: room.code }, { $set: { updatedAt: new Date(), expiresAt: expiryFor(room.ttlDays) } })
+      .catch(() => undefined);
+  }
 }, 30 * 60 * 1000).unref();
 
 const shutdown = () => {

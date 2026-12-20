@@ -3,9 +3,11 @@ import { Check, Copy, Radio } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { copyText } from "@/lib/clipboard";
+import RoomSettings from "@/components/RoomSettings";
 import { isValidCode, normalizeCode, type Peer } from "@/lib/room";
 
-type Tab = "session" | "join";
+export type DialogTab = "session" | "settings" | "join";
+type Tab = DialogTab;
 
 const inputClass =
   "w-full border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground focus:border-primary";
@@ -43,6 +45,7 @@ const SessionDialog = ({
   peers,
   me,
   onJoin,
+  onTokenChange,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -53,6 +56,7 @@ const SessionDialog = ({
   peers: Peer[];
   me: { name: string; color: string };
   onJoin: (code: string) => void;
+  onTokenChange: (token: string | null) => void;
 }) => {
   const [joinCode, setJoinCode] = useState("");
   const [error, setError] = useState("");
@@ -95,6 +99,7 @@ const SessionDialog = ({
           </DialogDescription>
           <div className="-mb-px mt-3 flex">
             {tabButton("session", "This session")}
+            {tabButton("settings", "Settings")}
             {tabButton("join", "Open another")}
           </div>
         </div>
@@ -120,9 +125,11 @@ const SessionDialog = ({
                 </ul>
               </div>
               <p className="text-xs text-muted-foreground">
-                Anyone who knows the code can read and edit, so treat it like a password. Sessions are deleted after 24 hours without activity.
+                Anyone who knows the code can read and edit, so treat it like a password, or add a real one in Settings. Sessions are deleted after a period without activity (1 day by default).
               </p>
             </>
+          ) : tab === "settings" ? (
+            <RoomSettings key={`${roomCode}:${open}`} roomCode={roomCode} onTokenChange={onTokenChange} />
           ) : (
             <form
               className="space-y-4"

@@ -8,6 +8,7 @@ const statusLabel: Record<RoomStatus, { text: string; dot: string }> = {
   disconnected: { text: "Offline · saved on this device, syncs when back", dot: "bg-amber-400" },
   missing: { text: "Session not found", dot: "bg-rose-400" },
   error: { text: "Offline", dot: "bg-rose-400" },
+  locked: { text: "Password required", dot: "bg-amber-400" },
 };
 
 const StatusBar = ({

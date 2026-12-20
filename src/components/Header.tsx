@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 
 const barButton =
-  "h-8 shrink-0 gap-2 rounded-none px-3 text-[13px] font-medium transition-colors";
+  "h-8 shrink-0 gap-1.5 rounded-none px-2 text-[13px] sm:gap-2 sm:px-3 font-medium transition-colors";
 
 const Header = ({
   files,
@@ -57,20 +57,20 @@ const Header = ({
   return (
     <header className="z-40 shrink-0 border-b border-border bg-background">
       {/* Top bar */}
-      <div className="flex h-11 items-center justify-between gap-3 px-3 sm:px-4">
+      <div className="flex h-11 items-center justify-between gap-2 px-2 sm:gap-3 sm:px-4">
         <Link to="/?home" className="flex shrink-0 items-center gap-2" aria-label="Markable home">
           <img src="/markable.svg" alt="" className="h-6 w-6" />
-          <span className="text-sm font-semibold tracking-tight">Markable</span>
+          <span className="hidden text-sm font-semibold tracking-tight sm:inline">Markable</span>
         </Link>
 
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-1 sm:gap-1.5">
           <Button
             onClick={() => onOpenSession("session")}
-            className={`${barButton} border border-emerald-500/40 bg-emerald-500/10 font-mono text-emerald-300 hover:bg-emerald-500/20`}
+            className={`${barButton} border border-emerald-500/40 bg-emerald-500/10 min-w-0 shrink font-mono text-emerald-300 hover:bg-emerald-500/20`}
             title="Session code and link"
           >
             <Radio className="h-3.5 w-3.5" />
-            <span className="max-w-[9rem] truncate">{roomCode}</span>
+            <span className="max-w-[7rem] truncate sm:max-w-[9rem]">{roomCode}</span>
           </Button>
           <Button
             onClick={() => onOpenSession("join")}
@@ -93,9 +93,9 @@ const Header = ({
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button className={`${barButton} bg-primary text-primary-foreground hover:bg-primary/85`}>
+              <Button aria-label="Export" className={`${barButton} bg-primary text-primary-foreground hover:bg-primary/85`}>
                 <Download className="h-3.5 w-3.5" />
-                <span>Export</span>
+                <span className="hidden sm:inline">Export</span>
                 <ChevronDown className="h-3 w-3 opacity-80" />
               </Button>
             </DropdownMenuTrigger>

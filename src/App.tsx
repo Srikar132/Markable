@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { BrowserRouter, Link, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import Editor from "./components/Editor";
-import SessionDialog from "./components/SessionDialog";
+import SessionDialog, { type DialogTab } from "./components/SessionDialog";
 import StatusBar from "./components/StatusBar";
 import Header from "./components/Header";
 import LandingPage from "./components/LandingPage";
 import Preview from "./components/Preview";
 import { copyText } from "./lib/clipboard";
+import { Lock } from "lucide-react";
 import { zipSync, strToU8 } from "fflate";
 import { useFiles } from "./lib/files";
 import { isValidCode, randomCode, textFor, useRoom } from "./lib/room";
@@ -79,6 +80,64 @@ const NotFound = () => (
   </main>
 );
 
+const useIsDesktop = () => {
+  const query = "(min-width: 768px)";
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const update = () => setMatches(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  return matches;
+};
+
+const LockedScreen = ({ roomCode, onUnlock }: { roomCode: string; onUnlock: (password: string) => Promise<string | null> }) => {
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <main className="flex flex-1 flex-col items-center justify-center bg-surface px-6">
+      <form
+        className="w-full max-w-sm space-y-4 text-center"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          setBusy(true);
+          setError("");
+          const result = await onUnlock(password);
+          if (result) {
+            setError(result);
+            setBusy(false);
+          }
+        }}
+      >
+        <Lock className="mx-auto h-8 w-8 text-muted-foreground" />
+        <h1 className="text-lg font-semibold">This session is password protected</h1>
+        <p className="text-sm text-muted-foreground">Enter the password to open “{roomCode}”.</p>
+        <input
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          autoComplete="current-password"
+          maxLength={100}
+          placeholder="Password"
+          aria-label="Password"
+          className="w-full border border-border bg-background px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus:border-primary"
+          autoFocus
+        />
+        {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
+        <button
+          type="submit"
+          disabled={busy || !password}
+          className="w-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/85 disabled:opacity-50"
+        >
+          {busy ? "Checking…" : "Open session"}
+        </button>
+      </form>
+    </main>
+  );
+};
+
 const clampPct = (value: number) => {
   const clamped = Math.min(100, Math.max(0, value));
   if (clamped < 4) return 0;
@@ -90,7 +149,7 @@ const clampPct = (value: number) => {
 const EditorWorkspace = ({ roomCode }: { roomCode: string }) => {
   const navigate = useNavigate();
   // A brand-new code is seeded with the user's old local draft (if any), else the guide.
-  const { session, status, error, peers, me, created } = useRoom(
+  const { session, status, error, peers, me, created, unlock, adoptToken } = useRoom(
     roomCode,
     () => localStorage.getItem("MARKDOWN") ?? markDownGuide,
   );
@@ -108,7 +167,8 @@ const EditorWorkspace = ({ roomCode }: { roomCode: string }) => {
   const [editorPct, setEditorPct] = useState(50);
   const [isResizing, setIsResizing] = useState(false);
   const [sessionOpen, setSessionOpen] = useState(false);
-  const [sessionTab, setSessionTab] = useState<"session" | "join">("session");
+  const [sessionTab, setSessionTab] = useState<DialogTab>("session");
+  const isDesktop = useIsDesktop();
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
   const [notice, setNotice] = useState("");
   const previewRef = useRef<HTMLDivElement>(null);
@@ -221,7 +281,7 @@ const EditorWorkspace = ({ roomCode }: { roomCode: string }) => {
 
   const copyMarkdown = async () => notify((await copyText(markdown)) ? "Markdown copied to clipboard" : "Copy failed");
 
-  const openSession = (tab: "session" | "join") => {
+  const openSession = (tab: DialogTab) => {
     setSessionTab(tab);
     setSessionOpen(true);
   };
@@ -237,7 +297,7 @@ const EditorWorkspace = ({ roomCode }: { roomCode: string }) => {
   const roomProblem = status === "missing" || status === "error";
 
   return (
-    <div className="app-shell flex h-screen flex-col overflow-hidden bg-background">
+    <div className="app-shell flex h-[100dvh] flex-col overflow-hidden bg-background">
       <Header
         files={files}
         activeId={activeId}
@@ -270,12 +330,14 @@ const EditorWorkspace = ({ roomCode }: { roomCode: string }) => {
         ))}
       </div>
 
-      {roomProblem ? (
+      {status === "locked" ? (
+        <LockedScreen roomCode={roomCode} onUnlock={unlock} />
+      ) : roomProblem ? (
         <main className="flex flex-1 flex-col items-center justify-center gap-4 bg-surface px-6 text-center">
           <h1 className="text-lg font-semibold">{status === "missing" ? "Session not found" : "Can't open this session"}</h1>
           <p className="max-w-md text-sm text-muted-foreground">
             {status === "missing"
-              ? `The session “${roomCode}” has expired. Sessions are deleted after 24 hours without activity.`
+              ? `The session “${roomCode}” has expired. Sessions are deleted after 1–3 days without activity.`
               : error}
           </p>
           <div className="flex gap-3">
@@ -291,7 +353,7 @@ const EditorWorkspace = ({ roomCode }: { roomCode: string }) => {
         >
           <div
             className={`workspace-panel editor-pane h-full overflow-hidden ${activeTab === "editor" ? "block" : "hidden"} md:block`}
-            {...(editorPct < 1 ? ({ inert: "" } as object) : {})}
+            {...(isDesktop && editorPct < 1 ? ({ inert: "" } as object) : {})}
           >
             {!sync ? (
               <div className="flex h-full items-center justify-center bg-surface text-sm text-muted-foreground" role="status">
@@ -374,6 +436,7 @@ const EditorWorkspace = ({ roomCode }: { roomCode: string }) => {
           setSessionOpen(false);
           navigate(`/${code}`);
         }}
+        onTokenChange={adoptToken}
       />
     </div>
   );
