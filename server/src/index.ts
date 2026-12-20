@@ -392,15 +392,21 @@ app.post("/api/rooms/:code/unlock", async (request, response) => {
 // Change the expiry window and/or the password. Needs access to the room (token when it is protected).
 app.patch("/api/rooms/:code/settings", async (request, response) => {
   const ip = request.ip ?? "unknown";
+  if (tooManyMisses(ip)) {
+    response.status(429).json({ error: "Too many attempts. Wait a few minutes." });
+    return;
+  }
   const code = request.params.code.toLowerCase();
   const stored = validCode(code) ? await findRoom(code) : null;
   if (!stored) {
+    recordMiss(ip);
     response.status(404).json({ error: "Session not found." });
     return;
   }
   const live = liveRooms.get(code);
   const currentHash = live ? live.passwordHash : stored.passwordHash;
   if (!tokenValid(code, currentHash, bearer(request.get("authorization")))) {
+    recordMiss(ip);
     response.status(401).json({ error: "Password required." });
     return;
   }
@@ -440,12 +446,16 @@ app.patch("/api/rooms/:code/settings", async (request, response) => {
   }
   await rooms.updateOne({ _id: code }, Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set });
 
-  if (live) {
-    live.ttlDays = ttlDays;
+  // A room may have been loaded from MongoDB while we were hashing/writing, from data older than this change:
+  // wait for any load in flight, then apply the change to whatever is live now.
+  await loading.get(code)?.catch(() => null);
+  const current = liveRooms.get(code);
+  if (current) {
+    current.ttlDays = ttlDays;
     if (passwordInput !== undefined) {
-      live.passwordHash = passwordHash;
+      current.passwordHash = passwordHash;
       // Old tokens are void now: everyone connected has to come back in with the new password.
-      live.conns.forEach((_ids, conn) => conn.close(4401, "Password changed"));
+      current.conns.forEach((_ids, conn) => conn.close(4401, "Password changed"));
     }
   }
   response.json({
