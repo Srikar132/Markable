@@ -51,7 +51,28 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
   };
 
   if (loadError) return <p className="text-sm text-muted-foreground">{loadError}</p>;
-  if (ttlDays === null) return <p className="text-sm text-muted-foreground" role="status">Loading settings…</p>;
+  if (ttlDays === null) {
+    // Same shape as the loaded form so the dialog does not jump when the data arrives.
+    const bar = "animate-pulse bg-muted-foreground/15";
+    return (
+      <div className="space-y-5" role="status" aria-label="Loading settings">
+        <div>
+          <div className={`mb-1.5 h-3 w-36 ${bar}`} />
+          <div className="flex">
+            <div className={`h-[38px] flex-1 ${bar}`} />
+            <div className={`h-[38px] flex-1 border-x border-background ${bar}`} />
+            <div className={`h-[38px] flex-1 ${bar}`} />
+          </div>
+          <div className={`mt-2 h-3 w-56 ${bar}`} />
+        </div>
+        <div>
+          <div className={`mb-1.5 h-3 w-20 ${bar}`} />
+          <div className={`h-[42px] w-full ${bar}`} />
+          <div className={`mt-2 h-3 w-64 max-w-full ${bar}`} />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
