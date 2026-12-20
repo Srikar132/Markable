@@ -13,7 +13,14 @@ const findAnchor = (root: HTMLElement, hash: string) => {
   return id ? root.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`) : null;
 };
 
-const Preview = ({ markdown, previewRef }: { markdown: string; previewRef: RefObject<HTMLDivElement> }) => {
+type PreviewProps = {
+  markdown: string;
+  previewRef: RefObject<HTMLDivElement>;
+  /** Called when a task-list checkbox is clicked: its position in the document and the new state. */
+  onToggleTask?: (index: number, checked: boolean) => void;
+};
+
+const Preview = ({ markdown, previewRef, onToggleTask }: PreviewProps) => {
   const deferred = useDeferredValue(markdown);
   const html = useMemo(() => renderMarkdown(deferred), [deferred]);
   const hashHandled = useRef(false);
@@ -52,6 +59,14 @@ const Preview = ({ markdown, previewRef }: { markdown: string; previewRef: RefOb
 
   const onClick = (event: MouseEvent<HTMLDivElement>) => {
     const element = event.target as HTMLElement;
+
+    if (element instanceof HTMLInputElement && element.matches("input.task-checkbox[data-task]")) {
+      // By now the browser has already flipped the box, so `checked` is the requested state. The document is the
+      // source of truth: React re-renders the checkbox from it after the edit.
+      event.preventDefault();
+      onToggleTask?.(Number(element.dataset.task), element.checked);
+      return;
+    }
 
     const copyButton = element.closest<HTMLElement>("[data-copy-code]");
     if (copyButton) {

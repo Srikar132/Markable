@@ -52,9 +52,41 @@ renderer.table = function (token) {
   return `<div class="table-scroll">${Renderer.prototype.table.call(this, token)}</div>`;
 };
 
+// Task-list checkboxes are clickable in the preview; data-task is the checkbox's position in the document.
+let taskCount = 0;
+renderer.checkbox = ({ checked }) =>
+  `<input type="checkbox" class="task-checkbox" data-task="${taskCount++}"${checked ? " checked" : ""}> `;
+
 const parser = new Marked({ renderer, gfm: true });
 
 export function renderMarkdown(markdown: string): string {
   seenSlugs.clear();
+  taskCount = 0;
   return DOMPurify.sanitize(parser.parse(markdown) as string);
+}
+
+const taskLine = /^(\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[)([ xX])(\]\s)/;
+
+/**
+ * Where the `index`-th task-list marker ("[ ]" / "[x]") sits in the source: the offset of the character between
+ * the brackets, and whether it is currently checked. Fenced code blocks are skipped. Null if there is no such item.
+ */
+export function findTaskMarker(source: string, index: number): { offset: number; checked: boolean } | null {
+  let count = 0;
+  let fence: string | null = null;
+  let offset = 0;
+  for (const line of source.split("\n")) {
+    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      if (!fence) fence = fenceMatch[1][0];
+      else if (fenceMatch[1][0] === fence) fence = null;
+    } else if (!fence) {
+      const match = taskLine.exec(line);
+      if (match && count++ === index) {
+        return { offset: offset + match[1].length, checked: match[2] !== " " };
+      }
+    }
+    offset += line.length + 1;
+  }
+  return null;
 }

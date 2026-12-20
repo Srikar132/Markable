@@ -74,6 +74,7 @@ Storage rules:
 - Collection `markable.rooms`: `{ _id: code, state (Yjs update), createdAt, updatedAt }`. Y.Text name is `md`.
 - TTL index on `updatedAt`, 24h of inactivity. Activity (connect, edits, 30 min heartbeat while connected) refreshes it.
   GET/WS also reject docs older than 24h (the TTL sweep runs ~1/min).
+- Preview task checkboxes (`input.task-checkbox[data-task=N]`) rewrite the Nth `[ ]`/`[x]` marker in the Y.Text (`findTaskMarker` in `lib/markdown.ts`).
 - Codes are first come, first served; everyone with the code can edit, so a code is effectively a password (the default random
   code is ~79 bits; custom codes are only as strong as the user makes them). Rooms stay in memory while connected and are
   persisted (debounced 2s, and on last disconnect/shutdown).

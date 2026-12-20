@@ -421,6 +421,9 @@
   cursor: default;
 }
 
+/* Preview checkboxes are clickable: they rewrite the "[ ]" / "[x]" in the document. */
+.markdown-content input.task-checkbox { cursor: pointer; }
+
 .markdown-content input[type="checkbox"]::before {
   content: "";
   width: 4px;
@@ -873,4 +876,34 @@
   .pdf-export :not(pre) > code { background: #f1f5f9 !important; color: #be185d !important; border-color: #e2e8f0 !important; }
   .pdf-export table, .pdf-export th, .pdf-export td { border-color: #cbd5e1 !important; }
   .pdf-export img { max-width: 100% !important; }
+
+  /* Tables: the on-screen dark theme (zebra rows, hover, borders) must not leak into the PDF. */
+  .markdown-content .table-scroll {
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 6px !important;
+    overflow: hidden !important;
+  }
+  .markdown-content table {
+    width: 100% !important;
+    min-width: 0 !important;
+    font-size: 0.88em !important;
+    page-break-inside: auto !important; /* long tables flow onto the next page instead of leaving a gap */
+    break-inside: auto !important;
+  }
+  .markdown-content thead { display: table-header-group; background: #f1f5f9 !important; }
+  .markdown-content tr { page-break-inside: avoid; break-inside: avoid; }
+  .markdown-content th,
+  .markdown-content td {
+    min-width: 0 !important;
+    max-width: none !important;
+    padding: 0.5em 0.8em !important;
+    background: #ffffff !important;
+    color: #1e293b !important;
+    border-color: #e2e8f0 !important;
+    overflow-wrap: anywhere;
+  }
+  .markdown-content th { background: #f1f5f9 !important; color: #334155 !important; }
+  .markdown-content tr:nth-child(even) td { background: #f8fafc !important; }
+  .markdown-content tr:hover td { background: inherit !important; }
+  .markdown-content input.task-checkbox { border-color: #64748b !important; }
 }

@@ -9,6 +9,7 @@ const label = "mb-1.5 block font-mono text-[10px] uppercase tracking-[0.14em] te
 
 const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenChange: (token: string | null) => void }) => {
   const [ttlDays, setTtlDays] = useState<number | null>(null);
+  const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [isProtected, setIsProtected] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -23,6 +24,7 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
       .then((info) => {
         if (!info) return setLoadError("Session not found.");
         setTtlDays(info.ttlDays ?? 1);
+        setExpiresAt(info.expiresAt ?? null);
         setIsProtected(info.protected);
       })
       .catch(() => !controller.signal.aborted && setLoadError("Can't reach the server. Settings need a connection."));
@@ -36,6 +38,7 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
     try {
       const result = await updateRoomSettings(roomCode, patch);
       setTtlDays(result.ttlDays);
+      setExpiresAt(result.expiresAt);
       setIsProtected(result.protected);
       if (patch.password !== undefined) onTokenChange(result.token);
       setEditingPassword(false);
@@ -94,7 +97,10 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
             </button>
           ))}
         </div>
-        <p className="mt-1.5 text-xs text-muted-foreground">Any activity in the session resets the timer.</p>
+        <p className="mt-1.5 text-xs text-muted-foreground">
+          {expiresAt && <>Expires {new Date(expiresAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} unless someone uses it. </>}
+          Any activity resets the timer. Export the Markdown to keep a copy.
+        </p>
       </div>
 
       <div>

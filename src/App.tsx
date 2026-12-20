@@ -11,6 +11,7 @@ import { Lock } from "lucide-react";
 import { zipSync, strToU8 } from "fflate";
 import { useFiles } from "./lib/files";
 import { isValidCode, randomCode, textFor, useRoom } from "./lib/room";
+import { findTaskMarker } from "./lib/markdown";
 import { markDownGuide } from "./lib/utils";
 
 const VISITED_KEY = "markable:visited";
@@ -279,6 +280,20 @@ const EditorWorkspace = ({ roomCode }: { roomCode: string }) => {
     notify(`Downloaded ${roomCode}.zip (${files.length} files)`);
   };
 
+  // Ticking a checkbox in the preview rewrites the "[ ]" / "[x]" in the document (a shared, undoable edit).
+  const toggleTask = useCallback(
+    (index: number, checked: boolean) => {
+      if (!ytext) return;
+      const marker = findTaskMarker(ytext.toString(), index);
+      if (!marker || marker.checked === checked) return;
+      ytext.doc?.transact(() => {
+        ytext.delete(marker.offset, 1);
+        ytext.insert(marker.offset, checked ? "x" : " ");
+      });
+    },
+    [ytext],
+  );
+
   const copyMarkdown = async () => notify((await copyText(markdown)) ? "Markdown copied to clipboard" : "Copy failed");
 
   const openSession = (tab: DialogTab) => {
@@ -405,7 +420,7 @@ const EditorWorkspace = ({ roomCode }: { roomCode: string }) => {
                 Loading session…
               </div>
             ) : (
-              <Preview markdown={markdown} previewRef={previewRef} />
+              <Preview markdown={markdown} previewRef={previewRef} onToggleTask={toggleTask} />
             )}
           </div>
         </main>
