@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import express, { type ErrorRequestHandler } from "express";
 import { Binary, MongoClient, MongoServerError } from "mongodb";
 import { WebSocket, WebSocketServer } from "ws";
@@ -151,38 +151,51 @@ const verifyGoogleCredential = async (credential: unknown): Promise<GoogleIdenti
   };
 };
 
-// ───────────────────────── Login session (signed token, secret kept in MongoDB) ─────────────────────────
+// ───────────────────────── Login sessions (stored server-side, revocable) ─────────────────────────
 
-const sessionDays = 30;
-const b64 = (value: string) => Buffer.from(value).toString("base64url");
-let sessionSecret = "";
+interface SessionDocument {
+  _id: string; // SHA-256 of the token: a database leak does not reveal usable tokens
+  sub: string;
+  email: string;
+  name?: string;
+  picture?: string;
+  createdAt: Date;
+  expiresAt: Date;
+}
 
-const signSession = (identity: GoogleIdentity) => {
-  const payload = b64(
-    JSON.stringify({ sub: identity.sub, email: identity.email, name: identity.name, picture: identity.picture, exp: Date.now() + sessionDays * dayMs }),
-  );
-  return `${payload}.${createHmac("sha256", sessionSecret).update(payload).digest("base64url")}`;
+const sessionDays = 14;
+const maxSessionsPerUser = 20;
+const sessions = mongo.db(process.env.MONGODB_DB ?? "markable").collection<SessionDocument>("sessions");
+const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
+
+/** Creates a login session and returns the secret token (shown once, only its hash is stored). */
+const createSession = async (identity: GoogleIdentity) => {
+  const token = randomBytes(32).toString("base64url");
+  const now = new Date();
+  await sessions.insertOne({
+    _id: hashToken(token),
+    sub: identity.sub,
+    email: identity.email,
+    name: identity.name,
+    picture: identity.picture,
+    createdAt: now,
+    expiresAt: new Date(now.getTime() + sessionDays * dayMs),
+  });
+  // Keep only the newest few per account.
+  const stale = await sessions
+    .find({ sub: identity.sub }, { projection: { _id: 1 } })
+    .sort({ createdAt: -1 })
+    .skip(maxSessionsPerUser)
+    .toArray();
+  if (stale.length) await sessions.deleteMany({ _id: { $in: stale.map((item) => item._id) } });
+  return token;
 };
 
-/** Identity from a session token (`X-Markable-Session`), or null when missing, forged or expired. */
-const readSession = (header: string | undefined): GoogleIdentity | null => {
-  if (!header || header.length > 2048) return null;
-  const [payload = "", signature = ""] = header.split(".");
-  const expected = Buffer.from(createHmac("sha256", sessionSecret).update(payload).digest("base64url"));
-  const given = Buffer.from(signature);
-  if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
-  try {
-    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Record<string, unknown>;
-    if (typeof data.sub !== "string" || typeof data.email !== "string" || Number(data.exp) < Date.now()) return null;
-    return {
-      sub: data.sub,
-      email: data.email,
-      name: typeof data.name === "string" ? data.name : undefined,
-      picture: typeof data.picture === "string" ? data.picture : undefined,
-    };
-  } catch {
-    return null;
-  }
+/** Identity behind a session token (`X-Markable-Session`), or null when missing, revoked or expired. */
+const readSession = async (header: string | undefined): Promise<GoogleIdentity | null> => {
+  if (!header || header.length > 200) return null;
+  const found = await sessions.findOne({ _id: hashToken(header), expiresAt: { $gt: new Date() } });
+  return found ? { sub: found.sub, email: found.email, name: found.name, picture: found.picture } : null;
 };
 
 const maskEmail = (email: string | undefined) => {
@@ -430,7 +443,7 @@ app.get("/api/rooms/:code", async (request, response) => {
   const passwordHash = live ? live.passwordHash : stored.passwordHash;
   const ttlDays = live ? live.ttlDays : normalizeTtl(stored.ttlDays);
   const authorized = tokenValid(code, passwordHash, bearer(request.get("authorization")));
-  const viewer = readSession(request.get("x-markable-session"));
+  const viewer = await readSession(request.get("x-markable-session"));
   response.setHeader("Cache-Control", "no-store");
   response.json({
     code,
@@ -492,7 +505,7 @@ app.patch("/api/rooms/:code/settings", async (request, response) => {
   }
   const live = liveRooms.get(code);
   const currentHash = live ? live.passwordHash : stored.passwordHash;
-  const session = readSession(request.get("x-markable-session"));
+  const session = await readSession(request.get("x-markable-session"));
   const isOwner = Boolean(session && stored.ownerSub && session.sub === stored.ownerSub);
   // The owner manages their room from the dashboard without needing its password.
   if (!isOwner && !tokenValid(code, currentHash, bearer(request.get("authorization")))) {
@@ -622,14 +635,25 @@ app.post("/api/auth/google", async (request, response) => {
     return;
   }
   response.json({
-    token: signSession(identity),
+    token: await createSession(identity),
     user: { email: identity.email, name: identity.name ?? identity.email, picture: identity.picture ?? null },
   });
 });
 
+// Sign out: revoke this login (or every login of the account) on the server.
+app.post("/api/auth/logout", async (request, response) => {
+  const token = request.get("x-markable-session");
+  const session = await readSession(token);
+  if (token && session) {
+    if (request.body?.everywhere === true) await sessions.deleteMany({ sub: session.sub });
+    else await sessions.deleteOne({ _id: hashToken(token) });
+  }
+  response.json({ ok: true });
+});
+
 // Dashboard data: the signed-in user's permanent rooms.
 app.get("/api/me", async (request, response) => {
-  const session = readSession(request.get("x-markable-session"));
+  const session = await readSession(request.get("x-markable-session"));
   if (!session) {
     response.status(401).json({ error: "Signed out." });
     return;
@@ -732,16 +756,8 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 
 await mongo.connect();
-// Secret that signs login sessions: generated once, kept in MongoDB so restarts do not sign everyone out.
-const secretStore = mongo.db(process.env.MONGODB_DB ?? "markable").collection<{ _id: string; value: string }>("meta");
-sessionSecret = (
-  await secretStore.findOneAndUpdate(
-    { _id: "sessionSecret" },
-    { $setOnInsert: { value: randomBytes(32).toString("hex") } },
-    { upsert: true, returnDocument: "after" },
-  )
-)?.value ?? "";
-if (!sessionSecret) throw new Error("Could not load the session secret.");
+await sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+await sessions.createIndex({ sub: 1 });
 // Expiry is per room (`expiresAt`). Rooms from before that field existed get 24h after their last activity.
 await rooms.updateMany({ expiresAt: { $exists: false } }, [
   { $set: { expiresAt: { $dateAdd: { startDate: "$updatedAt", unit: "day", amount: 1 } } } },

@@ -149,6 +149,15 @@ export async function signInWithGoogle(credential: string): Promise<{ token: str
   return (await response.json()) as { token: string; user: AuthUser };
 }
 
+/** Revokes the login on the server (this device, or every device). Best effort: the caller clears local state anyway. */
+export async function signOutOnServer(everywhere: boolean): Promise<void> {
+  await fetch(apiUrl("/auth/logout"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders(null) },
+    body: JSON.stringify({ everywhere }),
+  });
+}
+
 export type DashboardData = {
   user: AuthUser;
   maxRooms: number;

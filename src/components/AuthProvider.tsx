@@ -3,7 +3,7 @@ import { Coffee } from "lucide-react";
 import Dashboard from "@/components/Dashboard";
 import SignInDialog from "@/components/SignInDialog";
 import { AuthContext, type AuthContextValue } from "@/lib/auth";
-import { signInWithGoogle } from "@/lib/room";
+import { signInWithGoogle, signOutOnServer } from "@/lib/room";
 import { loadSession, saveSession, type AuthUser } from "@/lib/session";
 import { useToast } from "@/lib/toast";
 
@@ -34,11 +34,18 @@ const AuthProvider = ({ children }: { children: ReactNode }) => {
     [toast],
   );
 
-  const signOut = useCallback(() => {
-    saveSession(null);
-    setUser(null);
-    toast({ title: "Signed out", description: "See you next time." });
-  }, [toast]);
+  const signOut = useCallback(
+    (everywhere = false) => {
+      void signOutOnServer(everywhere).catch(() => undefined); // starts before the local token is cleared
+      saveSession(null);
+      setUser(null);
+      toast({
+        title: "Signed out",
+        description: everywhere ? "Signed out of every device." : "See you next time.",
+      });
+    },
+    [toast],
+  );
 
   const sessionExpired = useCallback(() => {
     saveSession(null);

@@ -5,7 +5,8 @@ export interface AuthContextValue {
   user: AuthUser | null;
   /** Trades a Google ID token for a Markable login. Resolves once signed in. */
   signIn: (credential: string) => Promise<void>;
-  signOut: () => void;
+  /** Signs out and revokes the login on the server; `everywhere` revokes every device. */
+  signOut: (everywhere?: boolean) => void;
   openDashboard: () => void;
   /** Opens the "Sign in with Google" dialog. */
   openSignIn: () => void;

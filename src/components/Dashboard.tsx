@@ -23,7 +23,7 @@ interface DashboardProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   user: AuthUser;
-  onSignOut: () => void;
+  onSignOut: (everywhere?: boolean) => void;
   onSessionExpired: () => void;
 }
 
@@ -166,7 +166,16 @@ const Dashboard = ({ open, onOpenChange, user, onSignOut, onSessionExpired }: Da
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border p-4">
-          <p className="text-xs text-muted-foreground">Signed in with Google</p>
+          <button
+            type="button"
+            onClick={() => {
+              onSignOut(true);
+              onOpenChange(false);
+            }}
+            className="text-xs text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
+          >
+            Sign out of all devices
+          </button>
           <Button
             variant="ghost"
             onClick={() => {
