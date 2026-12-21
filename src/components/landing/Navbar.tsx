@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import UserButton from "@/components/UserButton";
 import { NAV_LINKS } from "./content";
 
 const Navbar = ({ editorPath }: { editorPath: string }) => (
@@ -15,9 +16,12 @@ const Navbar = ({ editorPath }: { editorPath: string }) => (
           </a>
         ))}
       </nav>
-      <Link to={editorPath} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/85">
-        Open editor
-      </Link>
+      <div className="flex items-center gap-2 sm:gap-3">
+        <UserButton showSignIn />
+        <Link to={editorPath} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/85">
+          Open editor
+        </Link>
+      </div>
     </div>
   </header>
 );

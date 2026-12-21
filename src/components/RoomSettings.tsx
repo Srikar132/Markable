@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { KeyRound, Lock, LockOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import GoogleSignIn from "@/components/GoogleSignIn";
+import { useAuth } from "@/lib/auth";
 import { EXPIRY_OPTIONS, NEVER_EXPIRES, RoomError, fetchRoomInfo, updateRoomSettings, type RoomSettingsPatch } from "@/lib/room";
 
 const inputClass =
@@ -13,9 +14,11 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [owned, setOwned] = useState(false);
   const [ownerHint, setOwnerHint] = useState<string | undefined>();
-  // Google ID token (valid ~1 h, kept in memory only). `pending` = a change waiting for the user to sign in.
-  const [credential, setCredential] = useState<string | null>(null);
+  const { user, signIn, signOut } = useAuth();
+  const [isOwner, setIsOwner] = useState(false);
+  // A change waiting for the user to sign in with Google.
   const [pending, setPending] = useState<RoomSettingsPatch | null>(null);
+  const pendingNote = useRef("");
   const [isProtected, setIsProtected] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -32,6 +35,7 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
         setTtlDays(info.ttlDays ?? 1);
         setExpiresAt(info.expiresAt ?? null);
         setOwned(Boolean(info.owned));
+        setIsOwner(Boolean(info.isOwner));
         setOwnerHint(info.ownerHint);
         setIsProtected(info.protected);
       })
@@ -39,10 +43,17 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
     return () => controller.abort();
   }, [roomCode]);
 
-  const save = async (patch: RoomSettingsPatch, done: string, token = credential) => {
+  // Once signed in, run the change that was waiting for it.
+  const retry = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    if (user && pending) retry.current();
+  }, [user, pending]);
+
+  const save = async (patch: RoomSettingsPatch, done: string) => {
     // Never-expire rooms and owned rooms need a Google account: ask for it first.
-    if ((patch.ttlDays === NEVER_EXPIRES || owned) && !token) {
+    if ((patch.ttlDays === NEVER_EXPIRES || owned) && !user) {
       setPending(patch);
+      pendingNote.current = done;
       setError("");
       setMessage("");
       return false;
@@ -51,8 +62,9 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
     setError("");
     setMessage("");
     try {
-      const result = await updateRoomSettings(roomCode, token ? { ...patch, credential: token } : patch);
+      const result = await updateRoomSettings(roomCode, patch);
       setPending(null);
+      setIsOwner(result.owned);
       setTtlDays(result.ttlDays);
       setExpiresAt(result.expiresAt);
       setOwned(result.owned);
@@ -64,15 +76,21 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
       setMessage(done);
       return true;
     } catch (e) {
-      if (e instanceof RoomError && (e.status === 401 || e.status === 403) && token) {
-        setCredential(null); // expired or wrong account: sign in again
-        if (e.status === 401) setPending(patch);
+      if (e instanceof RoomError && e.status === 401 && user) {
+        // The login expired: sign out so the sign-in prompt comes back, and retry after signing in again.
+        signOut();
+        setPending(patch);
+        pendingNote.current = done;
       }
       setError(e instanceof Error ? e.message : "Could not save the settings.");
       return false;
     } finally {
       setBusy(false);
     }
+  };
+
+  retry.current = () => {
+    if (pending) void save(pending, pendingNote.current || "Settings saved.");
   };
 
   if (loadError) return <p className="text-sm text-muted-foreground">{loadError}</p>;
@@ -135,22 +153,20 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
             </>
           )}
         </p>
-        {(pending || (owned && !credential)) && (
+        {!user && (pending || owned) && (
           <div className="mt-3 space-y-2 border border-border p-3">
             <p className="text-xs text-muted-foreground">
               {pending
                 ? "Sign in with Google to make this change. Sessions that never expire belong to your Google account."
                 : "Sign in with the owner's Google account to change these settings."}
             </p>
-            <GoogleSignIn
-              onCredential={(token) => {
-                setCredential(token);
-                const next = pending;
-                setPending(null);
-                if (next) void save(next, next.ttlDays === NEVER_EXPIRES ? "This session now never expires." : "Settings saved.", token);
-              }}
-            />
+            <GoogleSignIn onCredential={(token) => void signIn(token).catch(() => undefined)} />
           </div>
+        )}
+        {user && owned && !isOwner && (
+          <p className="mt-3 border border-border p-3 text-xs text-muted-foreground">
+            This session belongs to another Google account. Only its owner can change these settings.
+          </p>
         )}
       </div>
 

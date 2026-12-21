@@ -54,7 +54,7 @@ const maxConnectionsPerRoom = 50;
 const maxConnections = 500;
 const codePattern = /^[a-z0-9][a-z0-9_-]{2,39}$/;
 // Codes that would collide with site paths (keep in sync with src/lib/room.ts).
-const reservedCodes = new Set(["editor", "share", "api", "assets", "static", "home", "new", "admin"]);
+const reservedCodes = new Set(["editor", "share", "api", "assets", "static", "home", "new", "admin", "privacy", "terms"]);
 const validCode = (code: string) => codePattern.test(code) && !reservedCodes.has(code);
 const TEXT_NAME = "md";
 
@@ -75,7 +75,7 @@ app.use((request, response, next) => {
     response.setHeader("Access-Control-Allow-Origin", origin);
     response.setHeader("Vary", "Origin");
     response.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS");
-    response.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    response.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Markable-Session");
   }
 
   if (request.method === "OPTIONS") {
@@ -124,6 +124,8 @@ const tokenValid = (code: string, passwordHash: string | undefined, token: unkno
 interface GoogleIdentity {
   sub: string;
   email: string;
+  name?: string;
+  picture?: string;
 }
 
 /** Verifies a Google Identity Services ID token. Null when invalid; throws when sign-in is not configured. */
@@ -141,7 +143,46 @@ const verifyGoogleCredential = async (credential: unknown): Promise<GoogleIdenti
   const unexpired = Number(info.exp) * 1000 > Date.now();
   if (info.aud !== googleClientId || !issuerOk || !verified || !unexpired) return null;
   if (typeof info.sub !== "string" || typeof info.email !== "string") return null;
-  return { sub: info.sub, email: info.email };
+  return {
+    sub: info.sub,
+    email: info.email,
+    name: typeof info.name === "string" ? info.name.slice(0, 100) : undefined,
+    picture: typeof info.picture === "string" && info.picture.startsWith("https://") ? info.picture : undefined,
+  };
+};
+
+// ───────────────────────── Login session (signed token, secret kept in MongoDB) ─────────────────────────
+
+const sessionDays = 30;
+const b64 = (value: string) => Buffer.from(value).toString("base64url");
+let sessionSecret = "";
+
+const signSession = (identity: GoogleIdentity) => {
+  const payload = b64(
+    JSON.stringify({ sub: identity.sub, email: identity.email, name: identity.name, picture: identity.picture, exp: Date.now() + sessionDays * dayMs }),
+  );
+  return `${payload}.${createHmac("sha256", sessionSecret).update(payload).digest("base64url")}`;
+};
+
+/** Identity from a session token (`X-Markable-Session`), or null when missing, forged or expired. */
+const readSession = (header: string | undefined): GoogleIdentity | null => {
+  if (!header || header.length > 2048) return null;
+  const [payload = "", signature = ""] = header.split(".");
+  const expected = Buffer.from(createHmac("sha256", sessionSecret).update(payload).digest("base64url"));
+  const given = Buffer.from(signature);
+  if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Record<string, unknown>;
+    if (typeof data.sub !== "string" || typeof data.email !== "string" || Number(data.exp) < Date.now()) return null;
+    return {
+      sub: data.sub,
+      email: data.email,
+      name: typeof data.name === "string" ? data.name : undefined,
+      picture: typeof data.picture === "string" ? data.picture : undefined,
+    };
+  } catch {
+    return null;
+  }
 };
 
 const maskEmail = (email: string | undefined) => {
@@ -389,6 +430,7 @@ app.get("/api/rooms/:code", async (request, response) => {
   const passwordHash = live ? live.passwordHash : stored.passwordHash;
   const ttlDays = live ? live.ttlDays : normalizeTtl(stored.ttlDays);
   const authorized = tokenValid(code, passwordHash, bearer(request.get("authorization")));
+  const viewer = readSession(request.get("x-markable-session"));
   response.setHeader("Cache-Control", "no-store");
   response.json({
     code,
@@ -400,6 +442,7 @@ app.get("/api/rooms/:code", async (request, response) => {
           expiresAt: ttlDays === 0 ? null : stored.expiresAt.toISOString(),
           // Only the fact that it is owned: the owner's address is never shown to visitors.
           owned: Boolean(stored.ownerSub),
+          isOwner: Boolean(stored.ownerSub && viewer?.sub === stored.ownerSub),
         }
       : {}),
   });
@@ -449,7 +492,10 @@ app.patch("/api/rooms/:code/settings", async (request, response) => {
   }
   const live = liveRooms.get(code);
   const currentHash = live ? live.passwordHash : stored.passwordHash;
-  if (!tokenValid(code, currentHash, bearer(request.get("authorization")))) {
+  const session = readSession(request.get("x-markable-session"));
+  const isOwner = Boolean(session && stored.ownerSub && session.sub === stored.ownerSub);
+  // The owner manages their room from the dashboard without needing its password.
+  if (!isOwner && !tokenValid(code, currentHash, bearer(request.get("authorization")))) {
     recordMiss(ip);
     response.status(401).json({ error: "Password required." });
     return;
@@ -476,10 +522,10 @@ app.patch("/api/rooms/:code/settings", async (request, response) => {
 
   // "Never expires" needs a Google account; once a room has an owner, only that account may change its settings.
   const credential = typeof body === "object" && body !== null && "credential" in body ? body.credential : undefined;
-  let identity: GoogleIdentity | null = null;
+  let identity: GoogleIdentity | null = session;
   if (stored.ownerSub || ttlInput === 0) {
     try {
-      identity = await verifyGoogleCredential(credential);
+      identity ??= await verifyGoogleCredential(credential);
     } catch {
       response.status(503).json({ error: "Google sign-in is not configured on the server." });
       return;
@@ -553,6 +599,56 @@ app.patch("/api/rooms/:code/settings", async (request, response) => {
     ownerHint: maskEmail(ownerEmail),
     protected: Boolean(passwordHash),
     token: passwordHash ? tokenFor(code, passwordHash) : null,
+  });
+});
+
+// Sign in: trade a Google ID token for a Markable session token (30 days) and the profile to show.
+app.post("/api/auth/google", async (request, response) => {
+  const ip = request.ip ?? "unknown";
+  if (tooManyMisses(ip)) {
+    response.status(429).json({ error: "Too many attempts. Wait a few minutes." });
+    return;
+  }
+  let identity: GoogleIdentity | null;
+  try {
+    identity = await verifyGoogleCredential(request.body?.credential);
+  } catch {
+    response.status(503).json({ error: "Google sign-in is not configured on the server." });
+    return;
+  }
+  if (!identity) {
+    recordMiss(ip);
+    response.status(401).json({ error: "Google sign-in failed. Try again." });
+    return;
+  }
+  response.json({
+    token: signSession(identity),
+    user: { email: identity.email, name: identity.name ?? identity.email, picture: identity.picture ?? null },
+  });
+});
+
+// Dashboard data: the signed-in user's permanent rooms.
+app.get("/api/me", async (request, response) => {
+  const session = readSession(request.get("x-markable-session"));
+  if (!session) {
+    response.status(401).json({ error: "Signed out." });
+    return;
+  }
+  const owned = await rooms
+    .find({ ownerSub: session.sub, expiresAt: { $gt: new Date() } }, { projection: { state: 0 } })
+    .sort({ updatedAt: -1 })
+    .limit(maxNeverRoomsPerOwner * 5)
+    .toArray();
+  response.setHeader("Cache-Control", "no-store");
+  response.json({
+    user: { email: session.email, name: session.name ?? session.email, picture: session.picture ?? null },
+    maxRooms: maxNeverRoomsPerOwner,
+    rooms: owned.map((room) => ({
+      code: room._id,
+      createdAt: room.createdAt.toISOString(),
+      updatedAt: room.updatedAt.toISOString(),
+      protected: Boolean(room.passwordHash),
+    })),
   });
 });
 
@@ -636,6 +732,16 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 
 await mongo.connect();
+// Secret that signs login sessions: generated once, kept in MongoDB so restarts do not sign everyone out.
+const secretStore = mongo.db(process.env.MONGODB_DB ?? "markable").collection<{ _id: string; value: string }>("meta");
+sessionSecret = (
+  await secretStore.findOneAndUpdate(
+    { _id: "sessionSecret" },
+    { $setOnInsert: { value: randomBytes(32).toString("hex") } },
+    { upsert: true, returnDocument: "after" },
+  )
+)?.value ?? "";
+if (!sessionSecret) throw new Error("Could not load the session secret.");
 // Expiry is per room (`expiresAt`). Rooms from before that field existed get 24h after their last activity.
 await rooms.updateMany({ expiresAt: { $exists: false } }, [
   { $set: { expiresAt: { $dateAdd: { startDate: "$updatedAt", unit: "day", amount: 1 } } } },

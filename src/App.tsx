@@ -14,6 +14,10 @@ import { isValidCode, randomCode, textFor, useRoom } from "./lib/room";
 import { findTaskMarker } from "./lib/markdown";
 import { markDownGuide } from "./lib/utils";
 import { useSeo } from "./lib/seo";
+import AuthProvider from "./components/AuthProvider";
+import ToastProvider from "./components/ToastProvider";
+import PrivacyPage from "./components/legal/PrivacyPage";
+import TermsPage from "./components/legal/TermsPage";
 
 const VISITED_KEY = "markable:visited";
 
@@ -49,13 +53,19 @@ const Home = () => {
 
 const App = () => {
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<Home />} />
-        <Route path="/:code" element={<SessionRoute />} />
-        <Route path="*" element={<NotFound />} />
-      </Routes>
-    </BrowserRouter>
+    <ToastProvider>
+      <BrowserRouter>
+        <AuthProvider>
+          <Routes>
+            <Route path="/" element={<Home />} />
+            <Route path="/privacy" element={<PrivacyPage />} />
+            <Route path="/terms" element={<TermsPage />} />
+            <Route path="/:code" element={<SessionRoute />} />
+            <Route path="*" element={<NotFound />} />
+          </Routes>
+        </AuthProvider>
+      </BrowserRouter>
+    </ToastProvider>
   );
 };
 

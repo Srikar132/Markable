@@ -15,7 +15,13 @@ const Footer = () => (
           </a>
         ))}
       </nav>
-      <p className="text-xs text-muted-foreground">© {new Date().getFullYear()} Markable. Write in Markdown, share with clarity.</p>
+      <div className="flex flex-col items-center gap-2 text-xs text-muted-foreground sm:items-end">
+        <p className="flex gap-4">
+          <Link to="/privacy" className="transition-colors hover:text-foreground">Privacy Policy</Link>
+          <Link to="/terms" className="transition-colors hover:text-foreground">Terms of Service</Link>
+        </p>
+        <p>© {new Date().getFullYear()} Markable. Write in Markdown, share with clarity.</p>
+      </div>
     </div>
   </footer>
 );

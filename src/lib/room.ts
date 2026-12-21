@@ -3,10 +3,11 @@ import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
 import { IndexeddbPersistence } from "y-indexeddb";
 import type { Awareness } from "y-protocols/awareness";
+import { getSessionToken, type AuthUser } from "@/lib/session";
 
 export const CODE_PATTERN = /^[a-z0-9][a-z0-9_-]{2,39}$/;
 /** Paths that must never become sessions (old routes, assets, API). Keep in sync with the server. */
-const RESERVED_CODES = new Set(["editor", "share", "api", "assets", "static", "home", "new", "admin"]);
+const RESERVED_CODES = new Set(["editor", "share", "api", "assets", "static", "home", "new", "admin", "privacy", "terms"]);
 export const isValidCode = (code: string) => CODE_PATTERN.test(code) && !RESERVED_CODES.has(code);
 export const TEXT_NAME = "md"; // text of the first file ("main"); also where pre-multi-file rooms keep their content
 export const MAIN_ID = "main";
@@ -77,7 +78,10 @@ export const storeToken = (code: string, token: string | null) => {
     // storage unavailable; the token lasts until the page closes
   }
 };
-const authHeaders = (token: string | null): Record<string, string> => (token ? { Authorization: `Bearer ${token}` } : {});
+const authHeaders = (token: string | null): Record<string, string> => ({
+  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  ...(getSessionToken() ? { "X-Markable-Session": getSessionToken() as string } : {}),
+});
 
 /** Days of inactivity before deletion. 0 = never (the owner signs in with Google). */
 export const EXPIRY_OPTIONS = [1, 2, 3] as const;
@@ -90,6 +94,8 @@ export type RoomInfo = {
   expiresAt?: string | null;
   owned?: boolean;
   ownerHint?: string;
+  /** The signed-in viewer owns this (permanent) session. */
+  isOwner?: boolean;
 };
 
 /** Null when the session does not exist. */
@@ -112,7 +118,7 @@ export async function unlockRoom(code: string, password: string): Promise<string
   return data.token;
 }
 
-export type RoomSettingsPatch = { ttlDays?: number; password?: string | null; credential?: string };
+export type RoomSettingsPatch = { ttlDays?: number; password?: string | null };
 export type RoomSettingsResult = {
   ttlDays: number;
   expiresAt: string | null;
@@ -130,6 +136,30 @@ export async function updateRoomSettings(code: string, patch: RoomSettingsPatch)
   });
   if (!response.ok) throw new RoomError(await readError(response, "Could not save the settings."), response.status);
   return (await response.json()) as RoomSettingsResult;
+}
+
+/** Trades a Google ID token for a Markable login (session token + profile). */
+export async function signInWithGoogle(credential: string): Promise<{ token: string; user: AuthUser }> {
+  const response = await fetch(apiUrl("/auth/google"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ credential }),
+  });
+  if (!response.ok) throw new RoomError(await readError(response, "Google sign-in failed. Try again."), response.status);
+  return (await response.json()) as { token: string; user: AuthUser };
+}
+
+export type DashboardData = {
+  user: AuthUser;
+  maxRooms: number;
+  rooms: { code: string; createdAt: string; updatedAt: string; protected: boolean }[];
+};
+
+/** The signed-in user's permanent sessions. Throws RoomError (401 = login expired). */
+export async function fetchDashboard(): Promise<DashboardData> {
+  const response = await fetch(apiUrl("/me"), { headers: authHeaders(null) });
+  if (!response.ok) throw new RoomError(await readError(response, "Could not load your sessions."), response.status);
+  return (await response.json()) as DashboardData;
 }
 
 /** Short random code (8 chars, ~40 bits, CSPRNG). Unknown-code lookups are rate limited server-side. */

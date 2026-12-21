@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { ChevronDown, ClipboardCopy, FileArchive, Columns2, Code, Download, Eye, FileDown, LogIn, Plus, Radio } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import FileTabs from "@/components/FileTabs";
+import UserButton from "@/components/UserButton";
 import type { FileEntry } from "@/lib/files";
 import {
   DropdownMenu,
@@ -124,7 +125,7 @@ const Header = ({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-
+          <UserButton />
         </div>
       </div>
 

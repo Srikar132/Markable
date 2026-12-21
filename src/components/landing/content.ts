@@ -1,7 +1,5 @@
 import { FileText, Users, Download, Lock, Clock, WifiOff, ListChecks, Link2, type LucideIcon } from "lucide-react";
 
-export const SITE_URL = "https://markablee.vercel.app";
-
 export const NAV_LINKS = [
   { href: "#how-it-works", label: "How it works" },
   { href: "#features", label: "Features" },
