@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { KeyRound, Lock, LockOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { EXPIRY_OPTIONS, fetchRoomInfo, updateRoomSettings, type RoomSettingsPatch } from "@/lib/room";
+import GoogleSignIn from "@/components/GoogleSignIn";
+import { EXPIRY_OPTIONS, NEVER_EXPIRES, RoomError, fetchRoomInfo, updateRoomSettings, type RoomSettingsPatch } from "@/lib/room";
 
 const inputClass =
   "w-full border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground focus:border-primary";
@@ -10,6 +11,11 @@ const label = "mb-1.5 block font-mono text-[10px] uppercase tracking-[0.14em] te
 const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenChange: (token: string | null) => void }) => {
   const [ttlDays, setTtlDays] = useState<number | null>(null);
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
+  const [owned, setOwned] = useState(false);
+  const [ownerHint, setOwnerHint] = useState<string | undefined>();
+  // Google ID token (valid ~1 h, kept in memory only). `pending` = a change waiting for the user to sign in.
+  const [credential, setCredential] = useState<string | null>(null);
+  const [pending, setPending] = useState<RoomSettingsPatch | null>(null);
   const [isProtected, setIsProtected] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -25,20 +31,32 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
         if (!info) return setLoadError("Session not found.");
         setTtlDays(info.ttlDays ?? 1);
         setExpiresAt(info.expiresAt ?? null);
+        setOwned(Boolean(info.owned));
+        setOwnerHint(info.ownerHint);
         setIsProtected(info.protected);
       })
       .catch(() => !controller.signal.aborted && setLoadError("Can't reach the server. Settings need a connection."));
     return () => controller.abort();
   }, [roomCode]);
 
-  const save = async (patch: RoomSettingsPatch, done: string) => {
+  const save = async (patch: RoomSettingsPatch, done: string, token = credential) => {
+    // Never-expire rooms and owned rooms need a Google account: ask for it first.
+    if ((patch.ttlDays === NEVER_EXPIRES || owned) && !token) {
+      setPending(patch);
+      setError("");
+      setMessage("");
+      return false;
+    }
     setBusy(true);
     setError("");
     setMessage("");
     try {
-      const result = await updateRoomSettings(roomCode, patch);
+      const result = await updateRoomSettings(roomCode, token ? { ...patch, credential: token } : patch);
+      setPending(null);
       setTtlDays(result.ttlDays);
       setExpiresAt(result.expiresAt);
+      setOwned(result.owned);
+      setOwnerHint(result.ownerHint);
       setIsProtected(result.protected);
       if (patch.password !== undefined) onTokenChange(result.token);
       setEditingPassword(false);
@@ -46,6 +64,10 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
       setMessage(done);
       return true;
     } catch (e) {
+      if (e instanceof RoomError && (e.status === 401 || e.status === 403) && token) {
+        setCredential(null); // expired or wrong account: sign in again
+        if (e.status === 401) setPending(patch);
+      }
       setError(e instanceof Error ? e.message : "Could not save the settings.");
       return false;
     } finally {
@@ -77,30 +99,59 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
     );
   }
 
+  const expiryOptions = [...EXPIRY_OPTIONS, NEVER_EXPIRES] as const;
+  const optionLabel = (days: number) => (days === NEVER_EXPIRES ? "Never" : `${days} day${days > 1 ? "s" : ""}`);
+
   return (
     <div className="space-y-5">
       <div>
         <span className={label}>Delete after inactivity</span>
         <div className="flex" role="group" aria-label="Session expiry">
-          {EXPIRY_OPTIONS.map((days) => (
+          {expiryOptions.map((days) => (
             <button
               key={days}
               type="button"
               disabled={busy}
               aria-pressed={ttlDays === days}
-              onClick={() => ttlDays !== days && void save({ ttlDays: days }, `Expiry set to ${days} day${days > 1 ? "s" : ""}.`)}
-              className={`flex-1 border border-border px-3 py-2 text-sm transition-colors first:border-r-0 last:border-l-0 ${
+              onClick={() =>
+                ttlDays !== days &&
+                void save({ ttlDays: days }, days === NEVER_EXPIRES ? "This session now never expires." : `Expiry set to ${optionLabel(days)}.`)
+              }
+              className={`flex-1 border border-border px-3 py-2 text-sm transition-colors [&:not(:first-child)]:border-l-0 ${
                 ttlDays === days ? "border-primary bg-primary/20 text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"
               }`}
             >
-              {days} day{days > 1 ? "s" : ""}
+              {optionLabel(days)}
             </button>
           ))}
         </div>
         <p className="mt-1.5 text-xs text-muted-foreground">
-          {expiresAt && <>Expires {new Date(expiresAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} unless someone uses it. </>}
-          Any activity resets the timer. Export the Markdown to keep a copy.
+          {ttlDays === NEVER_EXPIRES ? (
+            <>This session never expires{ownerHint ? <> and belongs to {ownerHint}</> : null}. Only that Google account can change its settings. Never means no automatic deletion, not a backup: export the Markdown to keep your own copy.</>
+          ) : (
+            <>
+              {expiresAt && <>Expires {new Date(expiresAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} unless someone uses it. </>}
+              Any activity resets the timer. Choose Never (Google sign-in) to keep it permanently.
+            </>
+          )}
         </p>
+        {(pending || (owned && !credential)) && (
+          <div className="mt-3 space-y-2 border border-border p-3">
+            <p className="text-xs text-muted-foreground">
+              {pending
+                ? "Sign in with Google to make this change. Sessions that never expire belong to your Google account."
+                : "Sign in with the owner's Google account to change these settings."}
+            </p>
+            <GoogleSignIn
+              onCredential={(token) => {
+                setCredential(token);
+                const next = pending;
+                setPending(null);
+                if (next) void save(next, next.ttlDays === NEVER_EXPIRES ? "This session now never expires." : "Settings saved.", token);
+              }}
+            />
+          </div>
+        )}
       </div>
 
       <div>

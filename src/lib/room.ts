@@ -79,8 +79,18 @@ export const storeToken = (code: string, token: string | null) => {
 };
 const authHeaders = (token: string | null): Record<string, string> => (token ? { Authorization: `Bearer ${token}` } : {});
 
+/** Days of inactivity before deletion. 0 = never (the owner signs in with Google). */
 export const EXPIRY_OPTIONS = [1, 2, 3] as const;
-export type RoomInfo = { code: string; protected: boolean; authorized: boolean; ttlDays?: number; expiresAt?: string };
+export const NEVER_EXPIRES = 0;
+export type RoomInfo = {
+  code: string;
+  protected: boolean;
+  authorized: boolean;
+  ttlDays?: number;
+  expiresAt?: string | null;
+  owned?: boolean;
+  ownerHint?: string;
+};
 
 /** Null when the session does not exist. */
 export async function fetchRoomInfo(code: string, signal?: AbortSignal): Promise<RoomInfo | null> {
@@ -102,8 +112,15 @@ export async function unlockRoom(code: string, password: string): Promise<string
   return data.token;
 }
 
-export type RoomSettingsPatch = { ttlDays?: number; password?: string | null };
-export type RoomSettingsResult = { ttlDays: number; expiresAt: string; protected: boolean; token: string | null };
+export type RoomSettingsPatch = { ttlDays?: number; password?: string | null; credential?: string };
+export type RoomSettingsResult = {
+  ttlDays: number;
+  expiresAt: string | null;
+  owned: boolean;
+  ownerHint?: string;
+  protected: boolean;
+  token: string | null;
+};
 
 export async function updateRoomSettings(code: string, patch: RoomSettingsPatch): Promise<RoomSettingsResult> {
   const response = await fetch(apiUrl(`/rooms/${encodeURIComponent(code)}/settings`), {

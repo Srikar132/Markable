@@ -13,6 +13,7 @@ import { useFiles } from "./lib/files";
 import { isValidCode, randomCode, textFor, useRoom } from "./lib/room";
 import { findTaskMarker } from "./lib/markdown";
 import { markDownGuide } from "./lib/utils";
+import { useSeo } from "./lib/seo";
 
 const VISITED_KEY = "markable:visited";
 
@@ -60,6 +61,7 @@ const App = () => {
 
 // /<code> opens that session, or creates it when the code is new.
 const SessionRoute = () => {
+  useSeo({ index: false });
   const { code = "" } = useParams();
   const normalized = code.toLowerCase();
   if (normalized !== code) return <Navigate to={`/${normalized}`} replace />;
@@ -67,7 +69,9 @@ const SessionRoute = () => {
   return <EditorWorkspace key={normalized} roomCode={normalized} />;
 };
 
-const NotFound = () => (
+const NotFound = () => {
+  useSeo({ index: false });
+  return (
   <main className="flex min-h-screen flex-col items-center justify-center gap-5 bg-background px-6 text-center text-foreground">
     <img src="/markable.svg" alt="" className="h-10 w-10" />
     <h1 className="text-2xl font-semibold">This page doesn’t exist.</h1>
@@ -79,7 +83,8 @@ const NotFound = () => (
       <Link to={`/${randomCode()}`} className="bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/85">New session</Link>
     </div>
   </main>
-);
+  );
+};
 
 const useIsDesktop = () => {
   const query = "(min-width: 768px)";

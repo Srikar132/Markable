@@ -3,28 +3,118 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/markable.svg" />
+    <link rel="manifest" href="/site.webmanifest" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Write in Markdown, preview every detail, and share a polished read-only link or export your work as a PDF with Markable." />
+    <title>Markable: Free Online Markdown Editor with Live Preview &amp; Collaboration</title>
+    <meta name="description" content="Write Markdown with live preview, edit together in real time with a shared link, and export to PDF. Free online Markdown editor, no sign-up needed." />
+    <meta name="keywords" content="markdown editor, online markdown editor, markdown preview, collaborative markdown editor, markdown to pdf, live markdown" />
     <meta name="author" content="Markable" />
     <meta name="theme-color" content="#1a1b1e" />
     <meta name="color-scheme" content="dark" />
-    <meta name="robots" content="index, follow" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <link rel="canonical" href="https://markablee.vercel.app/" />
 
     <!-- Open Graph -->
     <meta property="og:site_name" content="Markable" />
-    <meta property="og:title" content="Markable — Write clearly. Share beautifully." />
-    <meta property="og:description" content="A focused Markdown workspace with live preview, read-only sharing, and PDF export." />
     <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://markablee.vercel.app/" />
+    <meta property="og:title" content="Markable: Free Online Markdown Editor with Live Preview" />
+    <meta property="og:description" content="Write Markdown, collaborate live with a shared link, and export to PDF. No sign-up needed." />
+    <meta property="og:image" content="https://markablee.vercel.app/og-image.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Markable Markdown editor with live preview" />
 
     <!-- Twitter -->
-    <meta name="twitter:card" content="summary" />
-    <meta name="twitter:title" content="Markable — Write clearly. Share beautifully." />
-    <meta name="twitter:description" content="A focused Markdown workspace with live preview, read-only sharing, and PDF export." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Markable: Free Online Markdown Editor with Live Preview" />
+    <meta name="twitter:description" content="Write Markdown, collaborate live with a shared link, and export to PDF." />
+    <meta name="twitter:image" content="https://markablee.vercel.app/og-image.jpg" />
 
-    <title>Markable — Write clearly. Share beautifully.</title>
+    <!-- Search Console verification: paste the token from Google, see docs/SEO.md -->
+    <!-- <meta name="google-site-verification" content="YOUR_TOKEN" /> -->
+
+    <script type="application/ld+json">
+[
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "Markable",
+    "url": "https://markablee.vercel.app/",
+    "description": "Free online Markdown editor with live preview, real-time collaboration and PDF export.",
+    "applicationCategory": "BusinessApplication",
+    "operatingSystem": "Any",
+    "browserRequirements": "Requires JavaScript",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "Organization",
+    "name": "Markable",
+    "url": "https://markablee.vercel.app/",
+    "logo": "https://markablee.vercel.app/markable.svg"
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "What is Markable?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Markable is a free online Markdown editor with live preview, real-time collaboration and PDF export. Open it in your browser and start writing, no sign-up needed."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How do I collaborate with someone?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Every session has a short code in its URL. Share the link or the code and anyone who opens it can edit the same document live."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How long are sessions kept?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "By default a session is deleted after 24 hours without activity. In Settings you can choose 1, 2 or 3 days, or Never after signing in with Google."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How do I export to PDF?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Use Export, then PDF. Markable opens your browser's print dialog with a clean, light layout. Choose Save as PDF."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Is Markable free?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. The editor, sharing and exports are free to use."
+        }
+      }
+    ]
+  }
+]
+    </script>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <main style="font-family:system-ui,sans-serif;max-width:640px;margin:15vh auto;padding:0 24px;color:#ddd;background:#1a1b1e">
+        <h1>Markable: free online Markdown editor</h1>
+        <p>Write Markdown with live preview, collaborate in real time with a shared link, and export to PDF. Markable needs JavaScript enabled to run.</p>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

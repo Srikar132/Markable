@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://markablee.vercel.app/sitemap.xml

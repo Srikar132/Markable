@@ -39,6 +39,8 @@ React 18, TypeScript, Tailwind, shadcn/ui (Radix). Markdown: marked + highlight.
 Path alias `@` -> `src/`.
 
 - `src/App.tsx` routes, `EditorWorkspace` (state, layout, export, session)
+- `src/components/landing/` landing page sections (content in `content.ts`, SVGs in `illustrations.tsx`); `src/lib/seo.ts` robots meta;
+  SEO/Google setup guide in `docs/SEO.md`; `VITE_GOOGLE_CLIENT_ID` enables Google sign-in (`GoogleSignIn.tsx`)
 - `src/components/` `Editor` (CodeMirror 6 + y-codemirror.next), `Preview`, `Header` (Export dropdown, layout buttons),
   `StatusBar`, `SessionDialog` (start/join), `LandingPage`
 - `src/lib/markdown.ts` marked renderer (heading slugs, code copy button, scrollable tables); `src/lib/room.ts` session hook
@@ -81,7 +83,11 @@ Storage rules:
 - The old `shares` collection / `/api/shares` endpoints and `/share/:id`, `/editor` and `/s/:code` routes were removed; old links no longer work.
 - CORS (and the WebSocket `Origin` check) allow only origins in `WEB_ORIGIN` (comma separated).
 
-Env: `MONGODB_URI` (required), `MONGODB_DB` (default `markable`), `WEB_ORIGIN`, `HOST`, `PORT`.
+- Settings `PATCH /api/rooms/:code/settings` accepts `ttlDays` 0 (never), 1, 2, 3. `ttlDays: 0` needs `credential` (Google ID token,
+  verified via Google tokeninfo against `GOOGLE_CLIENT_ID`); the account becomes `ownerSub`/`ownerEmail` and is then the only one
+  allowed to change settings (max 10 permanent rooms per account). Picking 1-3 days releases the owner. Never = `expiresAt` year 9999.
+
+Env: `GOOGLE_CLIENT_ID` (enables Never expiry), `MONGODB_URI` (required), `MONGODB_DB` (default `markable`), `WEB_ORIGIN`, `HOST`, `PORT`.
 
 ## Production
 

@@ -1,0 +1,10 @@
+{
+  "name": "Markable",
+  "short_name": "Markable",
+  "description": "Free online Markdown editor with live preview, collaboration and PDF export.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1a1b1e",
+  "theme_color": "#1a1b1e",
+  "icons": [{ "src": "/markable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

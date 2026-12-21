@@ -18,8 +18,11 @@ interface RoomDocument {
   updatedAt: Date;
   /** The room is deleted at this time; every activity pushes it `ttlDays` into the future. */
   expiresAt: Date;
-  /** Days of inactivity before deletion: 1, 2 or 3 (missing = 1). */
+  /** Days of inactivity before deletion: 1, 2 or 3 (missing = 1). 0 = never expires (needs a Google owner). */
   ttlDays?: number;
+  /** Google account (`sub`) that owns the room. Set when "never expires" is enabled; only the owner may change settings. */
+  ownerSub?: string;
+  ownerEmail?: string;
   /** "salt:hash" (scrypt, hex). Missing = no password. */
   passwordHash?: string;
 }
@@ -32,8 +35,11 @@ if (!mongoUri) {
   throw new Error("MONGODB_URI must be set.");
 }
 const dayMs = 24 * 60 * 60 * 1000;
-const allowedTtlDays = [1, 2, 3];
-const expiryFor = (ttlDays: number) => new Date(Date.now() + ttlDays * dayMs);
+const allowedTtlDays = [0, 1, 2, 3]; // 0 = never (owner signed in with Google)
+const neverExpiresAt = new Date("9999-12-31T00:00:00Z");
+const expiryFor = (ttlDays: number) => (ttlDays === 0 ? neverExpiresAt : new Date(Date.now() + ttlDays * dayMs));
+const googleClientId = process.env.GOOGLE_CLIENT_ID;
+const maxNeverRoomsPerOwner = 10;
 const mongo = new MongoClient(mongoUri);
 const rooms = mongo.db(process.env.MONGODB_DB ?? "markable").collection<RoomDocument>("rooms");
 const allowedOrigins = new Set(
@@ -111,6 +117,37 @@ const tokenValid = (code: string, passwordHash: string | undefined, token: unkno
   const expected = Buffer.from(tokenFor(code, passwordHash));
   const given = Buffer.from(token);
   return expected.length === given.length && timingSafeEqual(expected, given);
+};
+
+// ───────────────────────── Google sign-in (ID token verified with Google) ─────────────────────────
+
+interface GoogleIdentity {
+  sub: string;
+  email: string;
+}
+
+/** Verifies a Google Identity Services ID token. Null when invalid; throws when sign-in is not configured. */
+const verifyGoogleCredential = async (credential: unknown): Promise<GoogleIdentity | null> => {
+  if (!googleClientId) throw new Error("google-not-configured");
+  if (typeof credential !== "string" || credential.length < 20 || credential.length > 4096) return null;
+  const result = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`, {
+    signal: AbortSignal.timeout(5000),
+  }).catch(() => null);
+  if (!result?.ok) return null;
+  const info = (await result.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!info) return null;
+  const issuerOk = info.iss === "accounts.google.com" || info.iss === "https://accounts.google.com";
+  const verified = info.email_verified === true || info.email_verified === "true";
+  const unexpired = Number(info.exp) * 1000 > Date.now();
+  if (info.aud !== googleClientId || !issuerOk || !verified || !unexpired) return null;
+  if (typeof info.sub !== "string" || typeof info.email !== "string") return null;
+  return { sub: info.sub, email: info.email };
+};
+
+const maskEmail = (email: string | undefined) => {
+  if (!email) return undefined;
+  const [name = "", domain = ""] = email.split("@");
+  return `${name.slice(0, 2)}${"*".repeat(Math.max(1, Math.min(name.length - 2, 6)))}@${domain}`;
 };
 
 const bearer = (header: string | undefined) => (header?.startsWith("Bearer ") ? header.slice(7).trim() : undefined);
@@ -357,7 +394,14 @@ app.get("/api/rooms/:code", async (request, response) => {
     code,
     protected: Boolean(passwordHash),
     authorized,
-    ...(authorized ? { ttlDays, expiresAt: stored.expiresAt.toISOString() } : {}),
+    ...(authorized
+      ? {
+          ttlDays,
+          expiresAt: ttlDays === 0 ? null : stored.expiresAt.toISOString(),
+          owned: Boolean(stored.ownerSub),
+          ownerHint: maskEmail(stored.ownerEmail),
+        }
+      : {}),
   });
 });
 
@@ -414,7 +458,7 @@ app.patch("/api/rooms/:code/settings", async (request, response) => {
   const ttlInput = typeof body === "object" && body !== null && "ttlDays" in body ? body.ttlDays : undefined;
   const passwordInput = typeof body === "object" && body !== null && "password" in body ? body.password : undefined;
   if (ttlInput !== undefined && !(typeof ttlInput === "number" && allowedTtlDays.includes(ttlInput))) {
-    response.status(400).json({ error: "Expiry must be 1, 2 or 3 days." });
+    response.status(400).json({ error: "Expiry must be never, or 1, 2 or 3 days." });
     return;
   }
   if (
@@ -430,12 +474,48 @@ app.patch("/api/rooms/:code/settings", async (request, response) => {
     return;
   }
 
+  // "Never expires" needs a Google account; once a room has an owner, only that account may change its settings.
+  const credential = typeof body === "object" && body !== null && "credential" in body ? body.credential : undefined;
+  let identity: GoogleIdentity | null = null;
+  if (stored.ownerSub || ttlInput === 0) {
+    try {
+      identity = await verifyGoogleCredential(credential);
+    } catch {
+      response.status(503).json({ error: "Google sign-in is not configured on the server." });
+      return;
+    }
+    if (!identity) {
+      recordMiss(ip);
+      response.status(401).json({ error: "Sign in with Google to change this setting.", code: "google_required" });
+      return;
+    }
+    if (stored.ownerSub && identity.sub !== stored.ownerSub) {
+      response.status(403).json({ error: "Only the account that made this session permanent can change its settings." });
+      return;
+    }
+    if (!stored.ownerSub && (await rooms.countDocuments({ ownerSub: identity.sub })) >= maxNeverRoomsPerOwner) {
+      response.status(409).json({ error: `One account can keep up to ${maxNeverRoomsPerOwner} sessions forever.` });
+      return;
+    }
+  }
+
   const set: Partial<RoomDocument> = {};
   const unset: Record<string, ""> = {};
   const ttlDays = typeof ttlInput === "number" ? ttlInput : live ? live.ttlDays : normalizeTtl(stored.ttlDays);
   set.ttlDays = ttlDays;
   set.expiresAt = expiryFor(ttlDays);
   set.updatedAt = new Date();
+  let ownerSub = stored.ownerSub;
+  let ownerEmail = stored.ownerEmail;
+  if (ttlDays === 0 && identity && !stored.ownerSub) {
+    ownerSub = set.ownerSub = identity.sub;
+    ownerEmail = set.ownerEmail = identity.email;
+  } else if (ttlDays !== 0 && stored.ownerSub) {
+    // Back to a normal expiry: the room is no longer permanent, so the owner lock is released.
+    ownerSub = ownerEmail = undefined;
+    unset.ownerSub = "";
+    unset.ownerEmail = "";
+  }
   let passwordHash = currentHash;
   if (typeof passwordInput === "string") {
     passwordHash = await hashPassword(passwordInput);
@@ -460,7 +540,9 @@ app.patch("/api/rooms/:code/settings", async (request, response) => {
   }
   response.json({
     ttlDays,
-    expiresAt: set.expiresAt.toISOString(),
+    expiresAt: ttlDays === 0 ? null : set.expiresAt.toISOString(),
+    owned: Boolean(ownerSub),
+    ownerHint: maskEmail(ownerEmail),
     protected: Boolean(passwordHash),
     token: passwordHash ? tokenFor(code, passwordHash) : null,
   });
