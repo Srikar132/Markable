@@ -21,7 +21,7 @@ Session URLs are private working documents, so they are deliberately kept out of
 
 1. Open https://search.google.com/search-console and sign in with the Google account that should own the site.
 2. Click **Add property**. Choose **URL prefix** and enter `https://markablee.vercel.app/`.
-3. Choose **HTML tag** verification. Google shows `<meta name="google-site-verification" content="TOKEN" />`.
+3. Choose **HTML file** (download the `googleXXXX.html` file and put it in `public/`) or **HTML tag** verification. Google shows `<meta name="google-site-verification" content="TOKEN" />`.
 4. In `index.html`, uncomment the `google-site-verification` line and paste your token. Commit and push to `main`
    (Vercel redeploys on its own). Wait for the deploy to finish.
 5. Back in Search Console press **Verify**.
@@ -63,7 +63,7 @@ Needed once. Guests never sign in; only the person who turns on **Never** does.
 
 1. Go to https://console.cloud.google.com, create (or pick) a project, for example `markable`.
 2. **APIs & Services, OAuth consent screen**: choose **External**, set app name `Markable`, support email,
-   authorized domain `vercel.app` (or your own), developer contact. Add scopes `openid`, `email`, `profile` (defaults).
+   authorized domain `markablee.vercel.app` (`vercel.app` is a shared domain; use your own custom domain if you get one), developer contact. Add scopes `openid`, `email`, `profile` (defaults).
    Press **Publish app** so any Google user can sign in (basic scopes need no verification).
 3. **APIs & Services, Credentials, Create credentials, OAuth client ID**:
    - Application type: **Web application**
