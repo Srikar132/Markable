@@ -398,8 +398,8 @@ app.get("/api/rooms/:code", async (request, response) => {
       ? {
           ttlDays,
           expiresAt: ttlDays === 0 ? null : stored.expiresAt.toISOString(),
+          // Only the fact that it is owned: the owner's address is never shown to visitors.
           owned: Boolean(stored.ownerSub),
-          ownerHint: maskEmail(stored.ownerEmail),
         }
       : {}),
   });
@@ -524,7 +524,15 @@ app.patch("/api/rooms/:code/settings", async (request, response) => {
     passwordHash = undefined;
     unset.passwordHash = "";
   }
-  await rooms.updateOne({ _id: code }, Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set });
+  // Write only if ownership is still what was checked above (two requests racing to claim or release the room).
+  const written = await rooms.updateOne(
+    { _id: code, ownerSub: stored.ownerSub ?? { $exists: false } },
+    Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set },
+  );
+  if (written.matchedCount === 0) {
+    response.status(409).json({ error: "This session's owner changed while saving. Reload and try again." });
+    return;
+  }
 
   // A room may have been loaded from MongoDB while we were hashing/writing, from data older than this change:
   // wait for any load in flight, then apply the change to whatever is live now.
