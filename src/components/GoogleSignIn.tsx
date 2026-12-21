@@ -44,7 +44,7 @@ const GoogleSignIn = ({ onCredential }: { onCredential: (credential: string) => 
         const id = window.google?.accounts.id;
         if (cancelled || !id || !host.current) return;
         id.initialize({ client_id: clientId, callback: (response) => callback.current(response.credential) });
-        id.renderButton(host.current, { theme: "filled_black", size: "large", text: "signin_with", shape: "rectangular", width: 280 });
+        id.renderButton(host.current, { theme: "outline", size: "large", text: "signin_with", shape: "rectangular", logo_alignment: "left", width: 280 });
       })
       .catch((e: Error) => !cancelled && setError(e.message));
     return () => {
@@ -57,7 +57,8 @@ const GoogleSignIn = ({ onCredential }: { onCredential: (credential: string) => 
   }
   return (
     <div>
-      <div ref={host} className="min-h-[44px]" />
+      {/* Google renders the button in an iframe; a light colour-scheme here keeps its backing transparent on our dark page. */}
+      <div ref={host} className="min-h-[44px] overflow-hidden rounded" style={{ colorScheme: "light" }} />
       {error && <p className="mt-1 text-xs text-rose-300">{error}</p>}
     </div>
   );
