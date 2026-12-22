@@ -70,7 +70,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable markable-share-api
 ```
 
-After adding the GitHub secrets below, run **Actions → Deploy share API to EC2 → Run workflow** once to install the first release and start the service. Future pushes to `main` that change `server/**` deploy automatically.
+The GitHub Actions deploy workflow is not on `main`; it is kept on the `deploy-workflow` branch. To use it, add the secrets below, then restore the file with `git fetch origin && git checkout origin/deploy-workflow -- .github/workflows/deploy-share-api.yml`, commit and push to `main` (merging the branch will not bring the file back). After that, pushes to `main` that change `server/**` deploy automatically, and you can also run **Actions → Deploy share API to EC2 → Run workflow**.
 
 Add these repository Actions secrets in GitHub:
 
