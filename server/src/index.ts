@@ -54,7 +54,7 @@ const maxConnectionsPerRoom = 50;
 const maxConnections = 500;
 const codePattern = /^[a-z0-9][a-z0-9_-]{2,39}$/;
 // Codes that would collide with site paths (keep in sync with src/lib/room.ts).
-const reservedCodes = new Set(["editor", "share", "api", "assets", "static", "home", "new", "admin", "privacy", "terms"]);
+const reservedCodes = new Set(["editor", "share", "api", "assets", "static", "home", "new", "admin", "privacy", "terms", "account"]);
 const validCode = (code: string) => codePattern.test(code) && !reservedCodes.has(code);
 const TEXT_NAME = "md";
 
@@ -694,12 +694,15 @@ app.post("/api/auth/google", async (request, response) => {
 // Sign out: revoke this login (or every login of the account) on the server.
 app.post("/api/auth/logout", async (request, response) => {
   const token = readCookie(request.headers.cookie, sessionCookie);
+  const everywhere = request.body?.everywhere === true;
+  // Signing out of this device must drop the cookie even if the database fails. "Everywhere" keeps it, to retry.
+  if (!everywhere) setCookie(response, sessionCookie, "", 0);
   const session = await readSession(token);
   if (token && session) {
-    if (request.body?.everywhere === true) await sessions.deleteMany({ sub: session.sub });
+    if (everywhere) await sessions.deleteMany({ sub: session.sub });
     else await sessions.deleteOne({ _id: hashToken(token) });
   }
-  setCookie(response, sessionCookie, "", 0);
+  if (everywhere) setCookie(response, sessionCookie, "", 0);
   response.json({ ok: true });
 });
 

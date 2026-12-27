@@ -85,7 +85,8 @@ export function renderMarkdown(markdown: string): string {
   taskCount = 0;
   return purifier.sanitize(parser.parse(markdown) as string, {
     FORBID_TAGS: ["style", "form", "textarea", "select", "option", "dialog"],
-    FORBID_ATTR: ["style"],
+    // popover attributes would let a document float its own box over the page.
+    FORBID_ATTR: ["style", "popover", "popovertarget", "popovertargetaction"],
   });
 }
 

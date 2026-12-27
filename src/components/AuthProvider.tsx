@@ -1,17 +1,15 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Coffee } from "lucide-react";
-import Dashboard from "@/components/Dashboard";
 import SignInDialog from "@/components/SignInDialog";
 import { AuthContext, type AuthContextValue } from "@/lib/auth";
 import { signInWithGoogle, signOutOnServer } from "@/lib/room";
 import { loadUser, saveUser, type AuthUser } from "@/lib/session";
 import { useToast } from "@/lib/toast";
 
-/** Owns the login state, the sign-in dialog and the dashboard so any avatar or button can open them. */
+/** Owns the login state and the sign-in dialog so any avatar or button can use them. */
 const AuthProvider = ({ children }: { children: ReactNode }) => {
   const toast = useToast();
   const [user, setUser] = useState<AuthUser | null>(loadUser);
-  const [dashboardOpen, setDashboardOpen] = useState(false);
   const [signInOpen, setSignInOpen] = useState(false);
 
   const signIn = useCallback(
@@ -35,8 +33,14 @@ const AuthProvider = ({ children }: { children: ReactNode }) => {
   );
 
   const signOut = useCallback(
-    (everywhere = false) => {
-      void signOutOnServer(everywhere).catch(() => undefined); // the server also clears the cookie
+    async (everywhere = false) => {
+      // Only the server can remove the HttpOnly cookie, so a failed request leaves this device signed in.
+      try {
+        await signOutOnServer(everywhere);
+      } catch {
+        toast({ title: "Sign-out failed", description: "You're still signed in. Check your connection and try again." });
+        return;
+      }
       saveUser(null);
       setUser(null);
       toast({
@@ -50,20 +54,18 @@ const AuthProvider = ({ children }: { children: ReactNode }) => {
   const sessionExpired = useCallback(() => {
     saveUser(null);
     setUser(null);
-    setDashboardOpen(false);
     toast({ title: "Session expired", description: "Sign in again to continue." });
   }, [toast]);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, signIn, signOut, openDashboard: () => setDashboardOpen(true), openSignIn: () => setSignInOpen(true) }),
-    [user, signIn, signOut],
+    () => ({ user, signIn, signOut, sessionExpired, openSignIn: () => setSignInOpen(true) }),
+    [user, signIn, signOut, sessionExpired],
   );
 
   return (
     <AuthContext.Provider value={value}>
       {children}
       <SignInDialog open={signInOpen} onOpenChange={setSignInOpen} onCredential={(credential) => void signIn(credential).catch(() => undefined)} />
-      {user && <Dashboard open={dashboardOpen} onOpenChange={setDashboardOpen} user={user} onSignOut={signOut} onSessionExpired={sessionExpired} />}
     </AuthContext.Provider>
   );
 };

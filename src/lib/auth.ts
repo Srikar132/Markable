@@ -7,7 +7,8 @@ export interface AuthContextValue {
   signIn: (credential: string) => Promise<void>;
   /** Signs out and revokes the login on the server; `everywhere` revokes every device. */
   signOut: (everywhere?: boolean) => void;
-  openDashboard: () => void;
+  /** Forgets the login on this device after the server has already rejected it. */
+  sessionExpired: () => void;
   /** Opens the "Sign in with Google" dialog. */
   openSignIn: () => void;
 }

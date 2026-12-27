@@ -14,7 +14,7 @@ const RoomSettings = ({ roomCode, onPasswordChange }: { roomCode: string; onPass
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [owned, setOwned] = useState(false);
   const [ownerHint, setOwnerHint] = useState<string | undefined>();
-  const { user, signIn, signOut } = useAuth();
+  const { user, signIn, sessionExpired } = useAuth();
   const [isOwner, setIsOwner] = useState(false);
   // A change waiting for the user to sign in with Google.
   const [pending, setPending] = useState<RoomSettingsPatch | null>(null);
@@ -77,8 +77,8 @@ const RoomSettings = ({ roomCode, onPasswordChange }: { roomCode: string; onPass
       return true;
     } catch (e) {
       if (e instanceof RoomError && e.status === 401 && user) {
-        // The login expired: sign out so the sign-in prompt comes back, and retry after signing in again.
-        signOut();
+        // The login expired: forget it so the sign-in prompt comes back, and retry after signing in again.
+        sessionExpired();
         setPending(patch);
         pendingNote.current = done;
       }

@@ -3,10 +3,10 @@ import { Link } from "react-router-dom";
 import { Check, Copy, ExternalLink, Infinity as InfinityIcon, Lock, LogOut } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { useAuth } from "@/lib/auth";
 import { copyText } from "@/lib/clipboard";
 import { RoomError, fetchDashboard, updateRoomSettings, type DashboardData } from "@/lib/room";
-import type { AuthUser } from "@/lib/session";
+import { useSeo } from "@/lib/seo";
 
 const timeAgo = (iso: string) => {
   const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
@@ -19,15 +19,10 @@ const timeAgo = (iso: string) => {
 
 const rowButton = "h-8 rounded-none border border-border px-2.5 text-xs hover:bg-accent";
 
-interface DashboardProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  user: AuthUser;
-  onSignOut: (everywhere?: boolean) => void;
-  onSessionExpired: () => void;
-}
-
-const Dashboard = ({ open, onOpenChange, user, onSignOut, onSessionExpired }: DashboardProps) => {
+/** `/account`: what belongs to the signed-in person. Session tools stay in the editor's session dialog. */
+const AccountPage = () => {
+  useSeo({ index: false });
+  const { user, signOut, sessionExpired, openSignIn } = useAuth();
   const [data, setData] = useState<DashboardData | null>(null);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState<string | null>(null);
@@ -39,17 +34,15 @@ const Dashboard = ({ open, onOpenChange, user, onSignOut, onSessionExpired }: Da
     try {
       setData(await fetchDashboard());
     } catch (e) {
-      if (e instanceof RoomError && e.status === 401) onSessionExpired();
+      if (e instanceof RoomError && e.status === 401) sessionExpired();
       else setError("Could not load your sessions. Check your connection.");
     }
-  }, [onSessionExpired]);
+  }, [sessionExpired]);
 
   useEffect(() => {
-    if (open) {
-      setConfirming(null);
-      void load();
-    }
-  }, [open, load]);
+    if (user) void load();
+    else setData(null);
+  }, [user, load]);
 
   const copyLink = async (code: string) => {
     if (await copyText(`${window.location.origin}/${code}`)) {
@@ -74,17 +67,45 @@ const Dashboard = ({ open, onOpenChange, user, onSignOut, onSessionExpired }: Da
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[88vh] max-w-xl flex-col">
-        <div className="flex items-center gap-3 border-b border-border p-5 pr-12">
-          <Avatar user={user} className="h-12 w-12 text-base" />
-          <div className="min-w-0">
-            <DialogTitle className="truncate text-base">{user.name}</DialogTitle>
-            <DialogDescription className="mt-0.5 truncate">{user.email}</DialogDescription>
-          </div>
+    <div className="h-[100dvh] overflow-y-auto bg-background text-foreground">
+      <header className="border-b border-border">
+        <div className="mx-auto flex h-14 max-w-2xl items-center justify-between px-4">
+          <Link to="/?home" className="flex items-center gap-2" aria-label="Markable home">
+            <img src="/markable.svg" alt="" className="h-6 w-6" />
+            <span className="text-sm font-semibold tracking-tight">Markable</span>
+          </Link>
+          <Link to="/" className="text-sm text-muted-foreground transition-colors hover:text-foreground">
+            Open editor
+          </Link>
         </div>
+      </header>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-5">
+      <main className="mx-auto max-w-2xl px-4 py-8">
+        {!user ? (
+          <div className="border border-dashed border-border p-8 text-center">
+            <h1 className="text-lg font-semibold">Your account</h1>
+            <p className="mt-2 text-sm text-muted-foreground">Sign in to see your profile and permanent sessions.</p>
+            <Button onClick={openSignIn} className="mt-5 rounded-none">
+              Sign in
+            </Button>
+          </div>
+        ) : (
+          <>
+            <section className="flex flex-wrap items-center justify-between gap-4 border border-border p-5">
+              <div className="flex min-w-0 items-center gap-3">
+                <Avatar user={user} className="h-12 w-12 text-base" />
+                <div className="min-w-0">
+                  <h1 className="truncate text-base font-semibold">{user.name}</h1>
+                  <p className="mt-0.5 truncate text-sm text-muted-foreground">{user.email}</p>
+                </div>
+              </div>
+              <Button variant="ghost" onClick={() => void signOut()} className="h-8 rounded-none border border-border px-3 text-sm hover:bg-accent">
+                <LogOut className="mr-1.5 h-3.5 w-3.5" />
+                Sign out
+              </Button>
+            </section>
+
+            <section className="mt-8">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
               <InfinityIcon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -125,7 +146,7 @@ const Dashboard = ({ open, onOpenChange, user, onSignOut, onSessionExpired }: Da
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       <Button asChild variant="ghost" className={rowButton}>
-                        <Link to={`/${room.code}`} onClick={() => onOpenChange(false)}>
+                        <Link to={`/${room.code}`}>
                           <ExternalLink className="mr-1 h-3.5 w-3.5" />
                           Open
                         </Link>
@@ -163,34 +184,22 @@ const Dashboard = ({ open, onOpenChange, user, onSignOut, onSessionExpired }: Da
           <p className="mt-4 text-xs text-muted-foreground">
             Permanent sessions are never deleted automatically, but they are not a backup. Export the Markdown to keep your own copy.
           </p>
-        </div>
+            </section>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border p-4">
-          <button
-            type="button"
-            onClick={() => {
-              onSignOut(true);
-              onOpenChange(false);
-            }}
-            className="text-xs text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
-          >
-            Sign out of all devices
-          </button>
-          <Button
-            variant="ghost"
-            onClick={() => {
-              onSignOut();
-              onOpenChange(false);
-            }}
-            className="h-8 rounded-none border border-border px-3 text-sm hover:bg-accent"
-          >
-            <LogOut className="mr-1.5 h-3.5 w-3.5" />
-            Sign out
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
+            <section className="mt-8 border-t border-border pt-5">
+              <button
+                type="button"
+                onClick={() => void signOut(true)}
+                className="text-sm text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
+              >
+                Sign out of all devices
+              </button>
+            </section>
+          </>
+        )}
+      </main>
+    </div>
   );
 };
 
-export default Dashboard;
+export default AccountPage;

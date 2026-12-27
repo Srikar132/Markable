@@ -7,7 +7,7 @@ import type { AuthUser } from "@/lib/session";
 
 export const CODE_PATTERN = /^[a-z0-9][a-z0-9_-]{2,39}$/;
 /** Paths that must never become sessions (old routes, assets, API). Keep in sync with the server. */
-const RESERVED_CODES = new Set(["editor", "share", "api", "assets", "static", "home", "new", "admin", "privacy", "terms"]);
+const RESERVED_CODES = new Set(["editor", "share", "api", "assets", "static", "home", "new", "admin", "privacy", "terms", "account"]);
 export const isValidCode = (code: string) => CODE_PATTERN.test(code) && !RESERVED_CODES.has(code);
 export const TEXT_NAME = "md"; // text of the first file ("main"); also where pre-multi-file rooms keep their content
 export const MAIN_ID = "main";
@@ -140,13 +140,14 @@ export async function signInWithGoogle(credential: string): Promise<AuthUser> {
   return user;
 }
 
-/** Revokes the login on the server (this device, or every device). Best effort: the caller clears local state anyway. */
+/** Revokes the login on the server (this device, or every device). Throws if the server did not confirm it. */
 export async function signOutOnServer(everywhere: boolean): Promise<void> {
-  await apiFetch("/auth/logout", {
+  const response = await apiFetch("/auth/logout", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ everywhere }),
   });
+  if (!response.ok) throw new RoomError(await readError(response, "Sign-out failed."), response.status);
 }
 
 export type DashboardData = {
@@ -179,6 +180,11 @@ export function randomCode() {
 const ADJECTIVES = ["Swift", "Quiet", "Brave", "Lucky", "Mellow", "Bright", "Nimble", "Calm", "Witty", "Gentle"];
 const ANIMALS = ["Otter", "Falcon", "Panda", "Lynx", "Heron", "Fox", "Koala", "Orca", "Gecko", "Badger"];
 const COLORS = ["#3574f0", "#e5603a", "#2fb86b", "#c26be0", "#d9a21b", "#17a2b8", "#e0507a", "#7a8cff"];
+
+/** Names come from other browsers: letters (with their vowel marks), numbers and simple punctuation only. */
+const cleanName = (name: string) => name.replace(/[^\p{L}\p{M}\p{N} _.'-]/gu, "").trim().slice(0, 40);
+
+const presence = (name: string, color: string) => ({ name, color, colorLight: `${color}33` });
 
 const pickFrom = <T,>(items: T[]) => items[Math.floor(Math.random() * items.length)];
 
@@ -241,14 +247,18 @@ const withTimeout = (signal: AbortSignal, ms: number) => AbortSignal.any([signal
  * (also when the browser comes back online or the WebSocket drops).
  *
  * `created` is true for a brand-new session, or one this browser has opened before.
+ * `signedInName` replaces the random guest name that others see.
  */
-export function useRoom(code: string, getSeed: () => string) {
+export function useRoom(code: string, getSeed: () => string, signedInName?: string) {
   const [session, setSession] = useState<RoomSession | null>(null);
   const [status, setStatus] = useState<RoomStatus>("loading");
   const [created, setCreated] = useState<boolean | null>(null);
   const [error, setError] = useState("");
   const [peers, setPeers] = useState<Peer[]>([]);
-  const [me] = useState(loadIdentity);
+  const [guest] = useState(loadIdentity);
+  const myName = cleanName(signedInName ?? "") || guest.name;
+  const myNameRef = useRef(myName);
+  myNameRef.current = myName;
   const [reload, setReload] = useState(0);
   const providerRef = useRef<WebsocketProvider | null>(null);
   const typingTimer = useRef<number>();
@@ -270,7 +280,7 @@ export function useRoom(code: string, getSeed: () => string) {
     const provider = new WebsocketProvider(wsBase(), code, doc, { connect: false, maxBackoffTime: 8000 });
     providerRef.current = provider;
     const awareness = provider.awareness;
-    awareness.setLocalStateField("user", { name: me.name, color: me.color, colorLight: `${me.color}33` });
+    awareness.setLocalStateField("user", presence(myNameRef.current, guest.color));
     awareness.setLocalStateField("typing", false);
 
     const updatePeers = () => {
@@ -283,10 +293,9 @@ export function useRoom(code: string, getSeed: () => string) {
         };
         // Remote data: only plain names and strict hex colors ever reach the DOM or CSS (including the
         // editor's remote-cursor styles, which read this same state). Always rewritten, never skipped.
-        const name =
-          (typeof user.name === "string" ? user.name.replace(/[^\p{L}\p{N} _.-]/gu, "").trim().slice(0, 40) : "") || "Guest";
+        const name = (typeof user.name === "string" ? cleanName(user.name) : "") || "Guest";
         const color = typeof user.color === "string" && /^#[0-9a-f]{6}$/i.test(user.color) ? user.color : "#888888";
-        state.user = { name, color, colorLight: `${color}33` };
+        state.user = presence(name, color);
         next.push({ clientId, name, color, typing: state.typing === true });
       });
       setPeers(next);
@@ -427,7 +436,12 @@ export function useRoom(code: string, getSeed: () => string) {
       void local.destroy();
       doc.destroy();
     };
-  }, [code, me, reload]);
+  }, [code, guest, reload]);
+
+  // Signing in or out renames this person for everyone, without reconnecting.
+  useEffect(() => {
+    session?.awareness.setLocalStateField("user", presence(myName, guest.color));
+  }, [session, myName, guest]);
 
   /** Password prompt: returns an error message, or null when unlocked. */
   const unlock = async (password: string): Promise<string | null> => {
@@ -448,5 +462,5 @@ export function useRoom(code: string, getSeed: () => string) {
     provider.connect();
   };
 
-  return { session, status, error, peers, me, created, unlock, reconnect };
+  return { session, status, error, peers, me: { name: myName, color: guest.color }, created, unlock, reconnect };
 }

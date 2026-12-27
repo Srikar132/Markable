@@ -15,7 +15,9 @@ import { findTaskMarker } from "./lib/markdown";
 import { markDownGuide } from "./lib/utils";
 import { useSeo } from "./lib/seo";
 import AuthProvider from "./components/AuthProvider";
+import { useAuth } from "./lib/auth";
 import ToastProvider from "./components/ToastProvider";
+import AccountPage from "./components/account/AccountPage";
 import PrivacyPage from "./components/legal/PrivacyPage";
 import TermsPage from "./components/legal/TermsPage";
 
@@ -58,6 +60,7 @@ const App = () => {
         <AuthProvider>
           <Routes>
             <Route path="/" element={<Home />} />
+            <Route path="/account" element={<AccountPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />
             <Route path="/terms" element={<TermsPage />} />
             <Route path="/:code" element={<SessionRoute />} />
@@ -165,9 +168,11 @@ const clampPct = (value: number) => {
 const EditorWorkspace = ({ roomCode }: { roomCode: string }) => {
   const navigate = useNavigate();
   // A brand-new code is seeded with the user's old local draft (if any), else the guide.
+  const { user } = useAuth();
   const { session, status, error, peers, me, created, unlock, reconnect } = useRoom(
     roomCode,
     () => localStorage.getItem("MARKDOWN") ?? markDownGuide,
+    user?.name,
   );
   const { files, addFile, renameFile, deleteFile } = useFiles(session);
   const [searchParams, setSearchParams] = useSearchParams();

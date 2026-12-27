@@ -1,4 +1,5 @@
 import { Pencil } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { Peer, RoomStatus } from "@/lib/room";
 
 const statusLabel: Record<RoomStatus, { text: string; dot: string }> = {
@@ -49,13 +50,26 @@ const StatusBar = ({
               <span className={`h-1.5 w-1.5 rounded-full ${statusLabel[status].dot}`} />
               {statusLabel[status].text}
             </span>
-            <span className="flex shrink-0 items-center" title={[me.name + " (you)", ...peers.map((p) => p.name)].join(", ")}>
-              <span className="h-3.5 w-3.5 rounded-full border border-background" style={{ background: me.color }} />
-              {peers.slice(0, 5).map((peer) => (
-                <span key={peer.clientId} className="-ml-1 h-3.5 w-3.5 rounded-full border border-background" style={{ background: peer.color }} />
-              ))}
-              <span className="ml-1.5">{peers.length + 1} online</span>
-            </span>
+            <DropdownMenu>
+              <DropdownMenuTrigger className="flex min-w-0 items-center hover:text-foreground" aria-label={`${peers.length + 1} online: show names`}>
+                <span className="h-3.5 w-3.5 shrink-0 rounded-full border border-background" style={{ background: me.color }} />
+                {peers.slice(0, 5).map((peer) => (
+                  <span key={peer.clientId} className="-ml-1 h-3.5 w-3.5 shrink-0 rounded-full border border-background" style={{ background: peer.color }} />
+                ))}
+                <span className="ml-1.5 shrink-0">{peers.length + 1} online</span>
+                <span className="ml-1.5 hidden max-w-[16rem] truncate md:inline">
+                  · {[`${me.name} (you)`, ...peers.map((peer) => peer.name)].join(", ")}
+                </span>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="top" align="start" className="max-h-64 overflow-y-auto">
+                {[{ clientId: 0, color: me.color, name: `${me.name} (you)` }, ...peers].map((person) => (
+                  <DropdownMenuItem key={person.clientId}>
+                    <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: person.color }} />
+                    {person.name}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
             {typingText && (
               <span className="flex min-w-0 items-center gap-1.5 truncate text-foreground" role="status">
                 <Pencil className="h-3 w-3 shrink-0 animate-pulse" style={{ color: typing[0].color }} />

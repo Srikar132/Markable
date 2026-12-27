@@ -35,7 +35,7 @@ const PrivacyPage = () => (
 
     <LegalSection title="Signing in with Google">
       <p>
-        Signing in is optional and is only needed to keep a session from expiring (&quot;Never&quot; expiry) and to use the dashboard. When you
+        Signing in is optional and is only needed to keep a session from expiring (&quot;Never&quot; expiry) and to use your account page. When you
         sign in with Google we receive:
       </p>
       <ul>
@@ -44,9 +44,9 @@ const PrivacyPage = () => (
       </ul>
       <p>We use this only to:</p>
       <ul>
-        <li>show your name and avatar in the app,</li>
+        <li>show your name and avatar in the app, and your name to other people in a session you have open,</li>
         <li>make you the owner of the permanent sessions you create, so only you can change their settings,</li>
-        <li>list those sessions on your dashboard and limit the number of permanent sessions per account.</li>
+        <li>list those sessions on your account page and limit the number of permanent sessions per account.</li>
       </ul>
       <p>
         We store your account identifier and email address on each permanent session you own. We keep a sign-in cookie in your browser
@@ -85,7 +85,7 @@ const PrivacyPage = () => (
         <li>Temporary sessions and their content are deleted after their expiry (1 to 3 days of inactivity).</li>
         <li>Permanent sessions are kept until you change them to expire, or ask us to delete them.</li>
         <li>
-          When you use <strong>Stop keeping</strong> on your dashboard, the session loses its owner and your account identifier and email are
+          When you use <strong>Stop keeping</strong> on your account page, the session loses its owner and your account identifier and email are
           removed from it.
         </li>
         <li>Permanent sessions are not a backup. Keep your own copy of anything important by exporting it.</li>

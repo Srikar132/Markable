@@ -27,7 +27,11 @@ No test framework. Verify by building and exercising the running app/API.
 - `/editor` workspace. Draft is saved in `localStorage.MARKDOWN`.
 - `/:code` a session. Opens it if it exists (preview-only first, drag the rail to edit); if the code is new, the session is
   created on the spot, seeded with the old local draft (`localStorage.MARKDOWN`) or the guide, in split view.
-  Everyone with the code edits live (Yjs over WebSocket). Reserved codes (`editor`, `share`, `api`, ...) are not sessions.
+  Everyone with the code edits live (Yjs over WebSocket). Reserved codes (`editor`, `share`, `api`, `account`, ...) are not sessions.
+- `/account` (`components/account/AccountPage.tsx`) only what belongs to the signed-in user: profile, permanent sessions,
+  sign out (here or everywhere). Session tools stay in `SessionDialog`. The avatar menu (`UserButton`) links to it and signs out.
+  Signed-in users appear to others under their Google name (self-reported through awareness, not verified); guests get a
+  random name. The status bar lists who is online.
 - A session holds several `.md` files (tabs). Active file is `?file=<name>` (omitted when there is one file).
   Data model in the Y.Doc: `order` (Y.Array of file ids), `names` (Y.Map id -> name without ".md"), one Y.Text per file:
   id `main` uses text `md` (so pre-multi-file rooms migrate automatically as `document.md`), others use `f:<id>`.
