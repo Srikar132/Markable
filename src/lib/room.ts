@@ -3,7 +3,7 @@ import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
 import { IndexeddbPersistence } from "y-indexeddb";
 import type { Awareness } from "y-protocols/awareness";
-import { getSessionToken, type AuthUser } from "@/lib/session";
+import type { AuthUser } from "@/lib/session";
 
 export const CODE_PATTERN = /^[a-z0-9][a-z0-9_-]{2,39}$/;
 /** Paths that must never become sessions (old routes, assets, API). Keep in sync with the server. */
@@ -37,6 +37,9 @@ const wsBase = () => {
   return `${absolute.replace(/^http/i, "ws")}/ws`;
 };
 
+/** API call carrying the login and room-access cookies (HttpOnly: this script never sees the tokens). */
+const apiFetch = (path: string, init?: RequestInit) => fetch(apiUrl(path), { ...init, credentials: "include" });
+
 const readError = async (response: Response, fallback: string) => {
   const data: unknown = await response.json().catch(() => null);
   return typeof data === "object" && data !== null && "error" in data && typeof data.error === "string"
@@ -53,7 +56,7 @@ export class RoomError extends Error {
 }
 
 export async function createRoom(code: string, markdown: string): Promise<void> {
-  const response = await fetch(apiUrl("/rooms"), {
+  const response = await apiFetch("/rooms", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ code, markdown }),
@@ -61,27 +64,15 @@ export async function createRoom(code: string, markdown: string): Promise<void> 
   if (!response.ok) throw new RoomError(await readError(response, "Could not start a session. Try again later."), response.status);
 }
 
-// ── Access token for password-protected sessions (kept per code on this device) ──
-const tokenKey = (code: string) => `markable:token:${code}`;
-export const getToken = (code: string): string | null => {
-  try {
-    return localStorage.getItem(tokenKey(code));
-  } catch {
-    return null;
-  }
-};
-export const storeToken = (code: string, token: string | null) => {
-  try {
-    if (token) localStorage.setItem(tokenKey(code), token);
-    else localStorage.removeItem(tokenKey(code));
-  } catch {
-    // storage unavailable; the token lasts until the page closes
-  }
-};
-const authHeaders = (token: string | null): Record<string, string> => ({
-  ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  ...(getSessionToken() ? { "X-Markable-Session": getSessionToken() as string } : {}),
-});
+// Earlier versions kept access tokens where scripts could read them.
+try {
+  Object.keys(localStorage)
+    .filter((key) => key.startsWith("markable:token:"))
+    .forEach((key) => localStorage.removeItem(key));
+} catch {
+  // storage unavailable
+}
+const cookiesBlocked = "Your browser blocked the sign-in cookie. Update your browser or allow cookies for this site.";
 
 /** Days of inactivity before deletion. 0 = never (the owner signs in with Google). */
 export const EXPIRY_OPTIONS = [1, 2, 3] as const;
@@ -100,22 +91,21 @@ export type RoomInfo = {
 
 /** Null when the session does not exist. */
 export async function fetchRoomInfo(code: string, signal?: AbortSignal): Promise<RoomInfo | null> {
-  const response = await fetch(apiUrl(`/rooms/${encodeURIComponent(code)}`), { signal, headers: authHeaders(getToken(code)) });
+  const response = await apiFetch(`/rooms/${encodeURIComponent(code)}`, { signal });
   if (response.status === 404) return null;
   if (!response.ok) throw new RoomError(await readError(response, "Could not reach the session service. Try again later."), response.status);
   return (await response.json()) as RoomInfo;
 }
 
-/** Trades the password for an access token. Throws RoomError (401 = wrong password). */
-export async function unlockRoom(code: string, password: string): Promise<string | null> {
-  const response = await fetch(apiUrl(`/rooms/${encodeURIComponent(code)}/unlock`), {
+/** Trades the password for an access cookie. Throws RoomError (401 = wrong password). */
+export async function unlockRoom(code: string, password: string): Promise<void> {
+  const response = await apiFetch(`/rooms/${encodeURIComponent(code)}/unlock`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ password }),
   });
   if (!response.ok) throw new RoomError(await readError(response, "Could not unlock the session."), response.status);
-  const data = (await response.json()) as { token: string | null };
-  return data.token;
+  if (!(await fetchRoomInfo(code))?.authorized) throw new RoomError(cookiesBlocked, 401);
 }
 
 export type RoomSettingsPatch = { ttlDays?: number; password?: string | null };
@@ -125,35 +115,36 @@ export type RoomSettingsResult = {
   owned: boolean;
   ownerHint?: string;
   protected: boolean;
-  token: string | null;
 };
 
 export async function updateRoomSettings(code: string, patch: RoomSettingsPatch): Promise<RoomSettingsResult> {
-  const response = await fetch(apiUrl(`/rooms/${encodeURIComponent(code)}/settings`), {
+  const response = await apiFetch(`/rooms/${encodeURIComponent(code)}/settings`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json", ...authHeaders(getToken(code)) },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
   });
   if (!response.ok) throw new RoomError(await readError(response, "Could not save the settings."), response.status);
   return (await response.json()) as RoomSettingsResult;
 }
 
-/** Trades a Google ID token for a Markable login (session token + profile). */
-export async function signInWithGoogle(credential: string): Promise<{ token: string; user: AuthUser }> {
-  const response = await fetch(apiUrl("/auth/google"), {
+/** Trades a Google ID token for a Markable login cookie; returns the profile. */
+export async function signInWithGoogle(credential: string): Promise<AuthUser> {
+  const response = await apiFetch("/auth/google", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ credential }),
   });
   if (!response.ok) throw new RoomError(await readError(response, "Google sign-in failed. Try again."), response.status);
-  return (await response.json()) as { token: string; user: AuthUser };
+  const { user } = (await response.json()) as { user: AuthUser };
+  if (!(await apiFetch("/me")).ok) throw new RoomError(cookiesBlocked, 401);
+  return user;
 }
 
 /** Revokes the login on the server (this device, or every device). Best effort: the caller clears local state anyway. */
 export async function signOutOnServer(everywhere: boolean): Promise<void> {
-  await fetch(apiUrl("/auth/logout"), {
+  await apiFetch("/auth/logout", {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders(null) },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ everywhere }),
   });
 }
@@ -166,7 +157,7 @@ export type DashboardData = {
 
 /** The signed-in user's permanent sessions. Throws RoomError (401 = login expired). */
 export async function fetchDashboard(): Promise<DashboardData> {
-  const response = await fetch(apiUrl("/me"), { headers: authHeaders(null) });
+  const response = await apiFetch("/me");
   if (!response.ok) throw new RoomError(await readError(response, "Could not load your sessions."), response.status);
   return (await response.json()) as DashboardData;
 }
@@ -278,23 +269,6 @@ export function useRoom(code: string, getSeed: () => string) {
     const local = new IndexeddbPersistence(`markable:room:${code}`, doc);
     const provider = new WebsocketProvider(wsBase(), code, doc, { connect: false, maxBackoffTime: 8000 });
     providerRef.current = provider;
-    // The access token never goes in the URL: it is sent as the first WebSocket message (type 2) on every
-    // connection. The server ignores it for rooms without a password.
-    let wsToken = getToken(code);
-    const applyTokenParam = () => {
-      wsToken = getToken(code);
-    };
-    const sendToken = () => {
-      wsToken = getToken(code); // always the latest (it changes when this device sets a new password)
-      const socket = provider.ws;
-      if (!wsToken || !socket || socket.readyState !== WebSocket.OPEN) return;
-      const bytes = new TextEncoder().encode(wsToken);
-      const message = new Uint8Array(bytes.length + 2);
-      message[0] = 2; // messageAuth
-      message[1] = bytes.length; // tokens are 64 hex chars: a one-byte varint
-      message.set(bytes, 2);
-      socket.send(message);
-    };
     const awareness = provider.awareness;
     awareness.setLocalStateField("user", { name: me.name, color: me.color, colorLight: `${me.color}33` });
     awareness.setLocalStateField("typing", false);
@@ -347,10 +321,8 @@ export function useRoom(code: string, getSeed: () => string) {
         let outcome: "new" | "existing" = "existing";
         const info = await fetchRoomInfo(code, withTimeout(controller.signal, 4000));
         if (info && info.protected && !info.authorized) {
-          storeToken(code, null); // stale token (password changed)
           return "locked";
         }
-        applyTokenParam();
         if (!info) {
           try {
             // Empty on purpose: our local copy is pushed by the sync, so nothing is duplicated.
@@ -373,7 +345,6 @@ export function useRoom(code: string, getSeed: () => string) {
     };
 
     provider.on("status", ({ status: s }: { status: string }) => {
-      if (s === "connected") sendToken(); // runs before y-websocket sends its first sync message
       if (disposed || !started) return;
       setStatus(s === "connected" ? "connected" : s === "connecting" ? "connecting" : "disconnected");
     });
@@ -384,17 +355,16 @@ export function useRoom(code: string, getSeed: () => string) {
     provider.on("connection-close", (event: CloseEvent | null) => {
       if (disposed || !event) return;
       if (event.code === 4401) {
-        // Password set or changed. Use a newer token if we have one, otherwise ask again.
+        // Password set or changed. If this device already holds the new cookie, reconnect; otherwise ask again.
         provider.disconnect();
-        const used = wsToken;
-        // Brief grace period: the device that changed the password is handed its new token a moment later.
-        window.setTimeout(() => {
+        // Brief grace period: the device that changed the password receives its cookie a moment later.
+        window.setTimeout(async () => {
           if (disposed) return;
-          if (getToken(code) && getToken(code) !== used) {
-            applyTokenParam();
+          const info = await fetchRoomInfo(code, controller.signal).catch(() => null);
+          if (disposed) return;
+          if (info?.authorized) {
             if (!provider.wsconnected) provider.connect();
           } else {
-            storeToken(code, null);
             setReload((n) => n + 1);
           }
         }, 1200);
@@ -462,8 +432,7 @@ export function useRoom(code: string, getSeed: () => string) {
   /** Password prompt: returns an error message, or null when unlocked. */
   const unlock = async (password: string): Promise<string | null> => {
     try {
-      const token = await unlockRoom(code, password);
-      storeToken(code, token);
+      await unlockRoom(code, password);
       setReload((n) => n + 1);
       return null;
     } catch (e) {
@@ -471,14 +440,13 @@ export function useRoom(code: string, getSeed: () => string) {
     }
   };
 
-  /** After this device changed the password: adopt the new token and reconnect. */
-  const adoptToken = (token: string | null) => {
-    storeToken(code, token);
+  /** After this device changed the password (it now holds the new cookie): reconnect. */
+  const reconnect = () => {
     const provider = providerRef.current;
     if (!provider) return;
     provider.disconnect();
     provider.connect();
   };
 
-  return { session, status, error, peers, me, created, unlock, adoptToken };
+  return { session, status, error, peers, me, created, unlock, reconnect };
 }

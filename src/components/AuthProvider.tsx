@@ -4,26 +4,26 @@ import Dashboard from "@/components/Dashboard";
 import SignInDialog from "@/components/SignInDialog";
 import { AuthContext, type AuthContextValue } from "@/lib/auth";
 import { signInWithGoogle, signOutOnServer } from "@/lib/room";
-import { loadSession, saveSession, type AuthUser } from "@/lib/session";
+import { loadUser, saveUser, type AuthUser } from "@/lib/session";
 import { useToast } from "@/lib/toast";
 
 /** Owns the login state, the sign-in dialog and the dashboard so any avatar or button can open them. */
 const AuthProvider = ({ children }: { children: ReactNode }) => {
   const toast = useToast();
-  const [user, setUser] = useState<AuthUser | null>(() => loadSession()?.user ?? null);
+  const [user, setUser] = useState<AuthUser | null>(loadUser);
   const [dashboardOpen, setDashboardOpen] = useState(false);
   const [signInOpen, setSignInOpen] = useState(false);
 
   const signIn = useCallback(
     async (credential: string) => {
       try {
-        const session = await signInWithGoogle(credential);
-        saveSession(session);
-        setUser(session.user);
+        const signedIn = await signInWithGoogle(credential);
+        saveUser(signedIn);
+        setUser(signedIn);
         setSignInOpen(false);
         toast({
           icon: <Coffee className="h-4 w-4" aria-hidden="true" />,
-          title: `Welcome, ${session.user.name.split(" ")[0]}!`,
+          title: `Welcome, ${signedIn.name.split(" ")[0]}!`,
           description: "You're signed in. Grab a coffee, your sessions are safe.",
         });
       } catch (e) {
@@ -36,8 +36,8 @@ const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const signOut = useCallback(
     (everywhere = false) => {
-      void signOutOnServer(everywhere).catch(() => undefined); // starts before the local token is cleared
-      saveSession(null);
+      void signOutOnServer(everywhere).catch(() => undefined); // the server also clears the cookie
+      saveUser(null);
       setUser(null);
       toast({
         title: "Signed out",
@@ -48,7 +48,7 @@ const AuthProvider = ({ children }: { children: ReactNode }) => {
   );
 
   const sessionExpired = useCallback(() => {
-    saveSession(null);
+    saveUser(null);
     setUser(null);
     setDashboardOpen(false);
     toast({ title: "Session expired", description: "Sign in again to continue." });

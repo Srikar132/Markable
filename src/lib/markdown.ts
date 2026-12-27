@@ -26,6 +26,9 @@ const uniqueSlug = (html: string) => {
   return count === 0 ? base : `${base}-${count}`;
 };
 
+const escapeHtml = (value: string) =>
+  value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
 const renderer = new Renderer();
 
 renderer.code = ({ text, lang }) => {
@@ -34,7 +37,7 @@ renderer.code = ({ text, lang }) => {
   const label = (lang ?? "text").split(/\s/)[0] || "text";
   return `<div class="code-block-wrapper">
     <div class="code-block-header">
-      <span class="code-lang-label">${label}</span>
+      <span class="code-lang-label">${escapeHtml(label)}</span>
       <button type="button" class="code-copy-btn" data-copy-code aria-label="Copy code"><span>Copy</span></button>
     </div>
     <pre><code class="hljs language-${language}">${highlighted}</code></pre>
@@ -59,10 +62,31 @@ renderer.checkbox = ({ checked }) =>
 
 const parser = new Marked({ renderer, gfm: true });
 
+// Documents are shared, so their HTML is untrusted. Besides scripts (DOMPurify's job), it must not restyle or cover
+// the app: no <style>/style="", no forms or text fields, and only the classes our renderer and highlighter emit
+// (the app's own utility classes, e.g. "fixed inset-0", would otherwise let a document paint over the whole page).
+const allowedClass =
+  /^(hljs(-[\w-]+)?|language-[\w+#.-]+|[a-z]+_+|code-block-wrapper|code-block-header|code-lang-label|code-copy-btn|table-scroll|task-checkbox)$/;
+
+const purifier = DOMPurify(window);
+purifier.addHook("uponSanitizeAttribute", (_node, data) => {
+  if (data.attrName !== "class") return;
+  data.attrValue = data.attrValue.split(/\s+/).filter((name) => allowedClass.test(name)).join(" ");
+  if (!data.attrValue) data.keepAttr = false;
+});
+purifier.addHook("afterSanitizeAttributes", (node) => {
+  if (node.tagName === "INPUT" && node.getAttribute("type") !== "checkbox") node.remove();
+  // Remote images are allowed, but they do not learn which session is being viewed.
+  if (node.tagName === "IMG") node.setAttribute("referrerpolicy", "no-referrer");
+});
+
 export function renderMarkdown(markdown: string): string {
   seenSlugs.clear();
   taskCount = 0;
-  return DOMPurify.sanitize(parser.parse(markdown) as string);
+  return purifier.sanitize(parser.parse(markdown) as string, {
+    FORBID_TAGS: ["style", "form", "textarea", "select", "option", "dialog"],
+    FORBID_ATTR: ["style"],
+  });
 }
 
 const taskLine = /^(\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[)([ xX])(\]\s)/;

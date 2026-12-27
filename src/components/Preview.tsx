@@ -43,7 +43,7 @@ const Preview = ({ markdown, previewRef, onToggleTask }: PreviewProps) => {
   useEffect(() => {
     const root = previewRef.current;
     if (!root) return;
-    root.querySelectorAll<HTMLElement>("[data-slug]").forEach((el) => {
+    root.querySelectorAll<HTMLElement>(":is(h1, h2, h3, h4, h5, h6)[data-slug]").forEach((el) => {
       el.id = el.dataset.slug ?? "";
     });
     if (!hashHandled.current && window.location.hash) {

@@ -60,11 +60,15 @@ const TEXT_NAME = "md";
 
 const messageSync = 0;
 const messageAwareness = 1;
-const messageAuth = 2; // first message on a password-protected room: access token as a string
 
 app.disable("x-powered-by");
 app.set("trust proxy", "loopback");
 app.use((request, response, next) => {
+  // JSON only: nothing here should ever be rendered, framed, sniffed or cached.
+  response.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+  response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("Referrer-Policy", "no-referrer");
+  response.setHeader("Cache-Control", "no-store");
   const origin = request.get("origin");
   if (origin && !allowedOrigins.has(origin)) {
     response.status(403).json({ error: "This website is not allowed to use the share service." });
@@ -73,9 +77,10 @@ app.use((request, response, next) => {
 
   if (origin) {
     response.setHeader("Access-Control-Allow-Origin", origin);
+    response.setHeader("Access-Control-Allow-Credentials", "true"); // the login and room cookies
     response.setHeader("Vary", "Origin");
     response.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS");
-    response.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Markable-Session");
+    response.setHeader("Access-Control-Allow-Headers", "Content-Type");
   }
 
   if (request.method === "OPTIONS") {
@@ -86,6 +91,27 @@ app.use((request, response, next) => {
   next();
 });
 app.use(express.json({ limit: "256kb" }));
+
+// ───────────────────────── Cookies ─────────────────────────
+// HttpOnly, so scripts never see the tokens. The website and this API are different sites, hence SameSite=None, and
+// Partitioned so the cookie still works where third-party cookies are blocked (it only exists under our website).
+// CSRF: browsers send Origin on every cross-origin write and WebSocket, and foreign origins are refused above.
+
+const sessionCookie = "__Host-mk_session";
+const roomCookie = (code: string) => `__Host-mk_room_${code}`;
+
+const readCookie = (header: string | undefined, name: string) => {
+  for (const part of header?.split(";") ?? []) {
+    const eq = part.indexOf("=");
+    if (eq > 0 && part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim();
+  }
+  return undefined;
+};
+
+/** Sets a cookie for `maxAgeSeconds`; 0 deletes it. Values are our own tokens (no characters that need encoding). */
+const setCookie = (response: express.Response, name: string, value: string, maxAgeSeconds: number) => {
+  response.append("Set-Cookie", `${name}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=None; Partitioned`);
+};
 
 // ───────────────────────── Passwords ─────────────────────────
 
@@ -107,14 +133,18 @@ const verifyPassword = async (password: string, stored: string) => {
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 };
 
-/** Access token for a protected room: HMAC keyed by the stored hash, so it dies when the password changes. */
-const tokenFor = (code: string, passwordHash: string) =>
-  createHmac("sha256", passwordHash).update(`room:${code}`).digest("hex");
+const roomTokenDays = 30;
+
+/** Access token for a protected room, "<expiry>.<HMAC>": keyed by the stored hash, so it also dies when the password changes. */
+const tokenFor = (code: string, passwordHash: string, expires = Date.now() + roomTokenDays * 24 * 60 * 60 * 1000) =>
+  `${expires}.${createHmac("sha256", passwordHash).update(`room:${code}:${expires}`).digest("hex")}`;
 
 const tokenValid = (code: string, passwordHash: string | undefined, token: unknown) => {
   if (!passwordHash) return true;
   if (typeof token !== "string") return false;
-  const expected = Buffer.from(tokenFor(code, passwordHash));
+  const expires = Number(token.split(".", 1)[0]);
+  if (!Number.isSafeInteger(expires) || expires <= Date.now()) return false;
+  const expected = Buffer.from(tokenFor(code, passwordHash, expires));
   const given = Buffer.from(token);
   return expected.length === given.length && timingSafeEqual(expected, given);
 };
@@ -191,10 +221,10 @@ const createSession = async (identity: GoogleIdentity) => {
   return token;
 };
 
-/** Identity behind a session token (`X-Markable-Session`), or null when missing, revoked or expired. */
-const readSession = async (header: string | undefined): Promise<GoogleIdentity | null> => {
-  if (!header || header.length > 200) return null;
-  const found = await sessions.findOne({ _id: hashToken(header), expiresAt: { $gt: new Date() } });
+/** Identity behind a session token (the session cookie), or null when missing, revoked or expired. */
+const readSession = async (token: string | undefined): Promise<GoogleIdentity | null> => {
+  if (!token || token.length > 200) return null;
+  const found = await sessions.findOne({ _id: hashToken(token), expiresAt: { $gt: new Date() } });
   return found ? { sub: found.sub, email: found.email, name: found.name, picture: found.picture } : null;
 };
 
@@ -204,9 +234,8 @@ const maskEmail = (email: string | undefined) => {
   return `${name.slice(0, 2)}${"*".repeat(Math.max(1, Math.min(name.length - 2, 6)))}@${domain}`;
 };
 
-const bearer = (header: string | undefined) => (header?.startsWith("Bearer ") ? header.slice(7).trim() : undefined);
 const maxPasswordLength = 100;
-const minPasswordLength = 4;
+const minPasswordLength = 8;
 
 // ───────────────────────── Room registry (in memory, backed by MongoDB) ─────────────────────────
 
@@ -400,6 +429,20 @@ const recordMiss = (ip: string) => {
   const recent = (missLog.get(ip) ?? []).filter((time) => now - time < missWindowMs);
   recent.push(now);
   missLog.set(ip, recent);
+  return now;
+};
+/**
+ * Counts an attempt as failed BEFORE any await, so parallel requests cannot all pass the limit check.
+ * Returns null when the IP is over the limit; otherwise call the result when the attempt turns out fine.
+ */
+const takeAttempt = (ip: string) => {
+  if (tooManyMisses(ip)) return null;
+  const time = recordMiss(ip);
+  return () => {
+    const times = missLog.get(ip);
+    const index = times?.indexOf(time) ?? -1;
+    if (times && index >= 0) times.splice(index, 1);
+  };
 };
 setInterval(() => {
   const now = Date.now();
@@ -427,24 +470,23 @@ app.get("/api/health", (_request, response) => {
 const findRoom = (code: string) => rooms.findOne({ _id: code, expiresAt: { $gt: new Date() } });
 
 app.get("/api/rooms/:code", async (request, response) => {
-  const ip = request.ip ?? "unknown";
-  if (tooManyMisses(ip)) {
+  const refund = takeAttempt(request.ip ?? "unknown");
+  if (!refund) {
     response.status(429).json({ error: "Too many unknown codes tried. Wait a few minutes." });
     return;
   }
   const code = request.params.code.toLowerCase();
   const stored = validCode(code) ? await findRoom(code) : null;
+  if (stored) refund();
   if (!stored) {
-    recordMiss(ip);
     response.status(404).json({ error: "Session not found." });
     return;
   }
   const live = liveRooms.get(code);
   const passwordHash = live ? live.passwordHash : stored.passwordHash;
   const ttlDays = live ? live.ttlDays : normalizeTtl(stored.ttlDays);
-  const authorized = tokenValid(code, passwordHash, bearer(request.get("authorization")));
-  const viewer = await readSession(request.get("x-markable-session"));
-  response.setHeader("Cache-Control", "no-store");
+  const authorized = tokenValid(code, passwordHash, readCookie(request.headers.cookie, roomCookie(code)));
+  const viewer = await readSession(readCookie(request.headers.cookie, sessionCookie));
   response.json({
     code,
     protected: Boolean(passwordHash),
@@ -461,10 +503,10 @@ app.get("/api/rooms/:code", async (request, response) => {
   });
 });
 
-// Exchange the room password for an access token (rate limited like unknown-code lookups).
+// Exchange the room password for an access cookie (rate limited like unknown-code lookups).
 app.post("/api/rooms/:code/unlock", async (request, response) => {
-  const ip = request.ip ?? "unknown";
-  if (tooManyMisses(ip)) {
+  const refund = takeAttempt(request.ip ?? "unknown");
+  if (!refund) {
     response.status(429).json({ error: "Too many attempts. Wait a few minutes." });
     return;
   }
@@ -472,21 +514,22 @@ app.post("/api/rooms/:code/unlock", async (request, response) => {
   const password: unknown = request.body?.password;
   const stored = validCode(code) ? await findRoom(code) : null;
   if (!stored) {
-    recordMiss(ip);
     response.status(404).json({ error: "Session not found." });
     return;
   }
   const passwordHash = liveRooms.get(code)?.passwordHash ?? stored.passwordHash;
   if (!passwordHash) {
-    response.json({ token: null });
+    refund();
+    response.json({ ok: true });
     return;
   }
   if (typeof password !== "string" || password.length > maxPasswordLength || !(await verifyPassword(password, passwordHash))) {
-    recordMiss(ip);
     response.status(401).json({ error: "Wrong password." });
     return;
   }
-  response.json({ token: tokenFor(code, passwordHash) });
+  refund();
+  setCookie(response, roomCookie(code), tokenFor(code, passwordHash), roomTokenDays * 86400);
+  response.json({ ok: true });
 });
 
 // Change the expiry window and/or the password. Needs access to the room (token when it is protected).
@@ -497,18 +540,23 @@ app.patch("/api/rooms/:code/settings", async (request, response) => {
     return;
   }
   const code = request.params.code.toLowerCase();
+  const refund = takeAttempt(ip);
+  if (!refund) {
+    response.status(429).json({ error: "Too many attempts. Wait a few minutes." });
+    return;
+  }
   const stored = validCode(code) ? await findRoom(code) : null;
   if (!stored) {
-    recordMiss(ip);
     response.status(404).json({ error: "Session not found." });
     return;
   }
+  refund();
   const live = liveRooms.get(code);
   const currentHash = live ? live.passwordHash : stored.passwordHash;
-  const session = await readSession(request.get("x-markable-session"));
+  const session = await readSession(readCookie(request.headers.cookie, sessionCookie));
   const isOwner = Boolean(session && stored.ownerSub && session.sub === stored.ownerSub);
   // The owner manages their room from the dashboard without needing its password.
-  if (!isOwner && !tokenValid(code, currentHash, bearer(request.get("authorization")))) {
+  if (!isOwner && !tokenValid(code, currentHash, readCookie(request.headers.cookie, roomCookie(code)))) {
     recordMiss(ip);
     response.status(401).json({ error: "Password required." });
     return;
@@ -605,20 +653,23 @@ app.patch("/api/rooms/:code/settings", async (request, response) => {
       current.conns.forEach((_ids, conn) => conn.close(4401, "Password changed"));
     }
   }
+  if (passwordInput !== undefined) {
+    const value = passwordHash ? tokenFor(code, passwordHash) : "";
+    setCookie(response, roomCookie(code), value, passwordHash ? roomTokenDays * 86400 : 0);
+  }
   response.json({
     ttlDays,
     expiresAt: ttlDays === 0 ? null : set.expiresAt.toISOString(),
     owned: Boolean(ownerSub),
     ownerHint: maskEmail(ownerEmail),
     protected: Boolean(passwordHash),
-    token: passwordHash ? tokenFor(code, passwordHash) : null,
   });
 });
 
-// Sign in: trade a Google ID token for a Markable session token (30 days) and the profile to show.
+// Sign in: trade a Google ID token for a Markable session cookie (14 days) and the profile to show.
 app.post("/api/auth/google", async (request, response) => {
-  const ip = request.ip ?? "unknown";
-  if (tooManyMisses(ip)) {
+  const refund = takeAttempt(request.ip ?? "unknown");
+  if (!refund) {
     response.status(429).json({ error: "Too many attempts. Wait a few minutes." });
     return;
   }
@@ -630,30 +681,31 @@ app.post("/api/auth/google", async (request, response) => {
     return;
   }
   if (!identity) {
-    recordMiss(ip);
     response.status(401).json({ error: "Google sign-in failed. Try again." });
     return;
   }
+  refund();
+  setCookie(response, sessionCookie, await createSession(identity), sessionDays * 86400);
   response.json({
-    token: await createSession(identity),
     user: { email: identity.email, name: identity.name ?? identity.email, picture: identity.picture ?? null },
   });
 });
 
 // Sign out: revoke this login (or every login of the account) on the server.
 app.post("/api/auth/logout", async (request, response) => {
-  const token = request.get("x-markable-session");
+  const token = readCookie(request.headers.cookie, sessionCookie);
   const session = await readSession(token);
   if (token && session) {
     if (request.body?.everywhere === true) await sessions.deleteMany({ sub: session.sub });
     else await sessions.deleteOne({ _id: hashToken(token) });
   }
+  setCookie(response, sessionCookie, "", 0);
   response.json({ ok: true });
 });
 
 // Dashboard data: the signed-in user's permanent rooms.
 app.get("/api/me", async (request, response) => {
-  const session = await readSession(request.get("x-markable-session"));
+  const session = await readSession(readCookie(request.headers.cookie, sessionCookie));
   if (!session) {
     response.status(401).json({ error: "Signed out." });
     return;
@@ -663,7 +715,6 @@ app.get("/api/me", async (request, response) => {
     .sort({ updatedAt: -1 })
     .limit(maxNeverRoomsPerOwner * 5)
     .toArray();
-  response.setHeader("Cache-Control", "no-store");
   response.json({
     user: { email: session.email, name: session.name ?? session.email, picture: session.picture ?? null },
     maxRooms: maxNeverRoomsPerOwner,
@@ -805,12 +856,13 @@ server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) =>
     reject(socket, "400 Bad Request");
     return;
   }
+  const roomToken = readCookie(request.headers.cookie, roomCookie(code));
   wss.handleUpgrade(request, socket, head, (ws) => {
-    void connect(ws, code, ip);
+    void connect(ws, code, ip, roomToken);
   });
 });
 
-const connect = async (ws: WebSocket, code: string, ip: string) => {
+const connect = async (ws: WebSocket, code: string, ip: string, roomToken: string | undefined) => {
   totalConnections += 1;
   ws.on("close", () => {
     totalConnections -= 1;
@@ -820,55 +872,34 @@ const connect = async (ws: WebSocket, code: string, ip: string) => {
   // Queue messages that arrive while the room loads from MongoDB.
   const queued: ArrayBuffer[] = [];
   let handler: ((data: ArrayBuffer) => void) | null = null;
-  let gate: ((data: ArrayBuffer) => void) | null = null;
-  ws.on("message", (data: ArrayBuffer) => (gate ? gate(data) : handler ? handler(data) : queued.push(data)));
+  ws.on("message", (data: ArrayBuffer) => {
+    if (handler) handler(data);
+    else if (queued.length < 20) queued.push(data);
+  });
 
+  const refund = takeAttempt(ip);
+  if (!refund) {
+    ws.close(1013, "Too many unknown codes");
+    return;
+  }
   let room: Room | null = null;
   try {
     room = validCode(code) ? await getRoom(code) : null;
   } catch (error) {
+    refund();
     console.error("Loading room failed:", error);
     ws.close(1011, "Server error");
     return;
   }
   if (!room) {
-    recordMiss(ip);
     ws.close(4404, "Session not found");
     return;
   }
-  if (room.passwordHash) {
-    // Protected room: the access token is the first message (type 2), never part of the URL. Until it checks out
-    // the socket gets nothing (no sync, no awareness) and is not part of the room.
-    const provided = await new Promise<string | null>((resolve) => {
-      const timer = setTimeout(() => resolve(null), 5000);
-      const finish = (value: string | null) => {
-        clearTimeout(timer);
-        gate = null;
-        resolve(value);
-      };
-      ws.once("close", () => finish(null));
-      const consume = (data: ArrayBuffer) => {
-        try {
-          const decoder = decoding.createDecoder(new Uint8Array(data));
-          if (decoding.readVarUint(decoder) === messageAuth) {
-            finish(decoding.readVarString(decoder));
-            return;
-          }
-        } catch {
-          finish(null);
-          return;
-        }
-        // The client's first sync message can race ahead of the token: hold it (bounded) until we know.
-        if (queued.length >= 20) finish(null);
-        else queued.push(data);
-      };
-      gate = consume;
-      queued.splice(0).forEach((data) => gate?.(data));
-    });
-    if (provided === null || ws.readyState !== WebSocket.OPEN || !tokenValid(code, room.passwordHash, provided)) {
-      ws.close(4401, "Password required");
-      return;
-    }
+  refund();
+  // Protected room: without a valid access cookie the socket gets nothing and never joins.
+  if (!tokenValid(code, room.passwordHash, roomToken)) {
+    ws.close(4401, "Password required");
+    return;
   }
   if (room.conns.size >= maxConnectionsPerRoom) {
     ws.close(4429, "Session is full");

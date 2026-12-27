@@ -9,7 +9,7 @@ const inputClass =
   "w-full border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground focus:border-primary";
 const label = "mb-1.5 block font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground";
 
-const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenChange: (token: string | null) => void }) => {
+const RoomSettings = ({ roomCode, onPasswordChange }: { roomCode: string; onPasswordChange: () => void }) => {
   const [ttlDays, setTtlDays] = useState<number | null>(null);
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [owned, setOwned] = useState(false);
@@ -70,7 +70,7 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
       setOwned(result.owned);
       setOwnerHint(result.ownerHint);
       setIsProtected(result.protected);
-      if (patch.password !== undefined) onTokenChange(result.token);
+      if (patch.password !== undefined) onPasswordChange();
       setEditingPassword(false);
       setPassword("");
       setMessage(done);
@@ -185,9 +185,9 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="new-password"
-              minLength={4}
+              minLength={8}
               maxLength={100}
-              placeholder="New password (4+ characters)"
+              placeholder="New password (8+ characters)"
               aria-label="New password"
               className={inputClass}
               autoFocus
@@ -195,7 +195,7 @@ const RoomSettings = ({ roomCode, onTokenChange }: { roomCode: string; onTokenCh
             <div className="flex gap-2">
               <Button
                 type="submit"
-                disabled={busy || password.length < 4}
+                disabled={busy || password.length < 8}
                 className="h-9 flex-1 rounded-none bg-primary text-sm font-medium text-primary-foreground hover:bg-primary/85"
               >
                 {isProtected ? "Change password" : "Set password"}

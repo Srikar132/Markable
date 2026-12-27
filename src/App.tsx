@@ -165,7 +165,7 @@ const clampPct = (value: number) => {
 const EditorWorkspace = ({ roomCode }: { roomCode: string }) => {
   const navigate = useNavigate();
   // A brand-new code is seeded with the user's old local draft (if any), else the guide.
-  const { session, status, error, peers, me, created, unlock, adoptToken } = useRoom(
+  const { session, status, error, peers, me, created, unlock, reconnect } = useRoom(
     roomCode,
     () => localStorage.getItem("MARKDOWN") ?? markDownGuide,
   );
@@ -466,7 +466,7 @@ const EditorWorkspace = ({ roomCode }: { roomCode: string }) => {
           setSessionOpen(false);
           navigate(`/${code}`);
         }}
-        onTokenChange={adoptToken}
+        onPasswordChange={reconnect}
       />
     </div>
   );

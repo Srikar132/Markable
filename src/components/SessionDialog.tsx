@@ -45,7 +45,7 @@ const SessionDialog = ({
   peers,
   me,
   onJoin,
-  onTokenChange,
+  onPasswordChange,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -56,7 +56,7 @@ const SessionDialog = ({
   peers: Peer[];
   me: { name: string; color: string };
   onJoin: (code: string) => void;
-  onTokenChange: (token: string | null) => void;
+  onPasswordChange: () => void;
 }) => {
   const [joinCode, setJoinCode] = useState("");
   const [error, setError] = useState("");
@@ -129,7 +129,7 @@ const SessionDialog = ({
               </p>
             </>
           ) : tab === "settings" ? (
-            <RoomSettings key={`${roomCode}:${open}`} roomCode={roomCode} onTokenChange={onTokenChange} />
+            <RoomSettings key={`${roomCode}:${open}`} roomCode={roomCode} onPasswordChange={onPasswordChange} />
           ) : (
             <form
               className="space-y-4"

@@ -49,8 +49,8 @@ const PrivacyPage = () => (
         <li>list those sessions on your dashboard and limit the number of permanent sessions per account.</li>
       </ul>
       <p>
-        We store your account identifier and email address on each permanent session you own. We keep a sign-in token in your browser
-        (localStorage) for 30 days so you stay signed in; signing out removes it. We do not post to your Google account and we do not read
+        We store your account identifier and email address on each permanent session you own. We keep a sign-in cookie in your browser
+        for 14 days so you stay signed in; signing out removes it. We do not post to your Google account and we do not read
         your Google contacts, files or email.
       </p>
       <p>
@@ -64,8 +64,9 @@ const PrivacyPage = () => (
 
     <LegalSection title="Cookies and local storage">
       <p>
-        Markable does not set advertising or tracking cookies and uses no analytics. It stores functional data in your browser: the editor
-        copy, session access tokens for password-protected sessions, your sign-in token, and a flag noting you have visited. Google&apos;s
+        Markable does not set advertising or tracking cookies and uses no analytics. It sets functional cookies when you sign in (14 days)
+        and when you open a password-protected session (30 days). Your browser also stores the editor copy, your profile while signed
+        in, and a flag noting you have visited. Google&apos;s
         sign-in button may set its own cookies, governed by Google&apos;s policies.
       </p>
     </LegalSection>
@@ -102,7 +103,7 @@ const PrivacyPage = () => (
 
     <LegalSection title="Security">
       <p>
-        Connections use HTTPS, passwords are hashed, and sign-in tokens are cryptographically signed. No online service is perfectly secure, so
+        Connections use HTTPS, passwords are hashed, and sign-in tokens are stored on our server only as hashes. No online service is perfectly secure, so
         do not store highly sensitive secrets in a session.
       </p>
     </LegalSection>

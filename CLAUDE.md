@@ -89,6 +89,18 @@ Storage rules:
 
 Env: `GOOGLE_CLIENT_ID` (enables Never expiry), `MONGODB_URI` (required), `MONGODB_DB` (default `markable`), `WEB_ORIGIN`, `HOST`, `PORT`.
 
+## Security rules
+
+- Tokens live only in `HttpOnly; Secure; SameSite=None; Partitioned` cookies set by the API (`__Host-mk_session`, 14 days;
+  `__Host-mk_room_<code>`, 30 days). Never return them in a response body or keep them in localStorage. API calls use
+  `apiFetch` (`credentials: "include"`). The WebSocket is authorized by the room cookie on the upgrade request. CSRF protection is
+  the `Origin` check. Safari older than 26.2 cannot sign in or unlock.
+- Rate-limited attempts are counted before any `await` (`takeAttempt`), so parallel requests cannot slip through.
+- Markdown is untrusted: `renderMarkdown` strips styles, forms, text fields and any class the renderer/highlighter did not emit.
+  A new renderer class must be added to `allowedClass`.
+- CSP is a meta tag generated at build time (`vite.config.ts`, API origin from `VITE_SHARE_API_URL`); other headers are in
+  `vercel.json`. A new external script, style, font or API host must be added to the CSP. Passwords are 8+ characters.
+
 ## Production
 
 The API runs on a shared EC2 instance behind Caddy with MongoDB in Docker; the frontend is on Vercel.

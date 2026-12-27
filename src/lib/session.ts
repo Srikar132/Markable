@@ -1,32 +1,35 @@
-/** Login session kept on this device: the API's session token plus the profile shown in the avatar. */
+/**
+ * Who is signed in on this device. Only the profile is kept, to show the avatar: the login itself is an HttpOnly
+ * cookie that scripts cannot read.
+ */
 export interface AuthUser {
   email: string;
   name: string;
   picture: string | null;
 }
-interface StoredSession {
-  token: string;
-  user: AuthUser;
+
+const KEY = "markable:profile";
+
+try {
+  localStorage.removeItem("markable:auth"); // earlier versions kept the session token here
+} catch {
+  // storage unavailable
 }
 
-const KEY = "markable:auth";
-
-export const loadSession = (): StoredSession | null => {
+export const loadUser = (): AuthUser | null => {
   try {
     const raw = localStorage.getItem(KEY);
-    return raw ? (JSON.parse(raw) as StoredSession) : null;
+    return raw ? (JSON.parse(raw) as AuthUser) : null;
   } catch {
     return null;
   }
 };
 
-export const saveSession = (session: StoredSession | null) => {
+export const saveUser = (user: AuthUser | null) => {
   try {
-    if (session) localStorage.setItem(KEY, JSON.stringify(session));
+    if (user) localStorage.setItem(KEY, JSON.stringify(user));
     else localStorage.removeItem(KEY);
   } catch {
-    // storage unavailable: the login lasts until the page closes
+    // storage unavailable: the profile lasts until the page closes
   }
 };
-
-export const getSessionToken = () => loadSession()?.token ?? null;
