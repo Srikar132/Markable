@@ -9,6 +9,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
+import { registerAgents, type AgentDocument } from "./agents.js";
 
 /** One live document, stored as a Yjs state under a user-chosen code. */
 interface RoomDocument {
@@ -79,7 +80,7 @@ app.use((request, response, next) => {
     response.setHeader("Access-Control-Allow-Origin", origin);
     response.setHeader("Access-Control-Allow-Credentials", "true"); // the login and room cookies
     response.setHeader("Vary", "Origin");
-    response.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS");
+    response.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
     response.setHeader("Access-Control-Allow-Headers", "Content-Type");
   }
 
@@ -641,6 +642,9 @@ app.patch("/api/rooms/:code/settings", async (request, response) => {
     return;
   }
 
+  // AI connections belong to a permanent room and its owner: they end with it.
+  if (stored.ownerSub && !ownerSub) await removeAgents(code);
+
   // A room may have been loaded from MongoDB while we were hashing/writing, from data older than this change:
   // wait for any load in flight, then apply the change to whatever is live now.
   await loading.get(code)?.catch(() => null);
@@ -734,6 +738,20 @@ app.get("/api/me", async (request, response) => {
   });
 });
 
+// AI assistants over MCP, for permanent rooms only.
+const agentConnections = mongo.db(process.env.MONGODB_DB ?? "markable").collection<AgentDocument>("agents");
+const removeAgents = registerAgents<Room>(app, {
+  agents: agentConnections,
+  viewer: (request) => readSession(readCookie(request.headers.cookie, sessionCookie)),
+  ownsRoom: async (code, sub) => validCode(code) && Boolean(await rooms.findOne({ _id: code, ownerSub: sub }, { projection: { _id: 1 } })),
+  getRoom,
+  liveRoom: (code) => liveRooms.get(code),
+  persist,
+  releaseIfEmpty,
+  takeAttempt,
+  limits: { chars: maxDocChars, bytes: softStateBytes },
+});
+
 app.post("/api/rooms", async (request, response) => {
   const code: unknown = typeof request.body?.code === "string" ? request.body.code.trim().toLowerCase() : undefined;
   const markdown: unknown = request.body?.markdown ?? "";
@@ -816,6 +834,9 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 await mongo.connect();
 await sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 await sessions.createIndex({ sub: 1 });
+await agentConnections.createIndex({ ownerSub: 1 });
+await agentConnections.createIndex({ "grants.room": 1 });
+await agentConnections.createIndex({ id: 1 });
 // Expiry is per room (`expiresAt`). Rooms from before that field existed get 24h after their last activity.
 await rooms.updateMany({ expiresAt: { $exists: false } }, [
   { $set: { expiresAt: { $dateAdd: { startDate: "$updatedAt", unit: "day", amount: 1 } } } },

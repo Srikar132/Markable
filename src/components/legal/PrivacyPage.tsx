@@ -33,6 +33,15 @@ const PrivacyPage = () => (
       </ul>
     </LegalSection>
 
+    <LegalSection title="Connecting AI assistants">
+      <p>
+        You can create a key for an AI app and choose which of your permanent sessions it may read or edit. What it reads goes to the company
+        behind the app, under its own privacy policy. We store a name for the key, a hash of it, the sessions you chose, when it was last used
+        and what the app calls itself. You can change the choice or remove the key at any time, and everyone in a session sees the assistant
+        listed while it is working there.
+      </p>
+    </LegalSection>
+
     <LegalSection title="Signing in with Google">
       <p>
         Signing in is optional and is only needed to keep a session from expiring (&quot;Never&quot; expiry) and to use your account page. When you

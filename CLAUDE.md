@@ -91,6 +91,13 @@ Storage rules:
   verified via Google tokeninfo against `GOOGLE_CLIENT_ID`); the account becomes `ownerSub`/`ownerEmail` and is then the only one
   allowed to change settings (max 10 permanent rooms per account). Picking 1-3 days releases the owner. Never = `expiresAt` year 9999.
 
+- AI over MCP (`server/src/agents.ts`): `POST /api/mcp` (Streamable HTTP, JSON replies, no SDK), bearer key, collection
+  `markable.agents` (key hash only). One key per AI app, made on the account page (`/api/me/agents`, max 5); the owner
+  chooses there which permanent sessions it may read or edit (`PUT /api/me/agents/:id/sessions/:code`, never through
+  MCP). A session is dropped from all keys when it stops being permanent. Tools take `session`; `list_sessions` shows
+  only chosen ones. Assistants show in awareness with an `agent` field where they are working. ChatGPT web needs OAuth,
+  which is not implemented.
+
 Env: `GOOGLE_CLIENT_ID` (enables Never expiry), `MONGODB_URI` (required), `MONGODB_DB` (default `markable`), `WEB_ORIGIN`, `HOST`, `PORT`.
 
 ## Security rules
@@ -99,6 +106,8 @@ Env: `GOOGLE_CLIENT_ID` (enables Never expiry), `MONGODB_URI` (required), `MONGO
   `__Host-mk_room_<code>`, 30 days). Never return them in a response body or keep them in localStorage. API calls use
   `apiFetch` (`credentials: "include"`). The WebSocket is authorized by the room cookie on the upgrade request. CSRF protection is
   the `Origin` check. Safari older than 26.2 cannot sign in or unlock.
+- One exception to "no tokens in response bodies": a new AI key is returned once for the owner to copy.
+  It is never stored in the browser. Document text given to an AI is labelled as data (prompt injection).
 - Rate-limited attempts are counted before any `await` (`takeAttempt`), so parallel requests cannot slip through.
 - Markdown is untrusted: `renderMarkdown` strips styles, forms, text fields and any class the renderer/highlighter did not emit.
   A new renderer class must be added to `allowedClass`.

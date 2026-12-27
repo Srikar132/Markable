@@ -1,4 +1,5 @@
 import { Pencil } from "lucide-react";
+import AgentBadge from "@/components/AgentBadge";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { Peer, RoomStatus } from "@/lib/room";
 
@@ -53,19 +54,28 @@ const StatusBar = ({
             <DropdownMenu>
               <DropdownMenuTrigger className="flex min-w-0 items-center hover:text-foreground" aria-label={`${peers.length + 1} online: show names`}>
                 <span className="h-3.5 w-3.5 shrink-0 rounded-full border border-background" style={{ background: me.color }} />
-                {peers.slice(0, 5).map((peer) => (
-                  <span key={peer.clientId} className="-ml-1 h-3.5 w-3.5 shrink-0 rounded-full border border-background" style={{ background: peer.color }} />
-                ))}
+                {peers.slice(0, 5).map((peer) =>
+                  peer.agent ? (
+                    <AgentBadge key={peer.clientId} kind={peer.agent} className="-ml-1 h-3.5 w-3.5 text-[7px]" />
+                  ) : (
+                    <span key={peer.clientId} className="-ml-1 h-3.5 w-3.5 shrink-0 rounded-full border border-background" style={{ background: peer.color }} />
+                  ),
+                )}
                 <span className="ml-1.5 shrink-0">{peers.length + 1} online</span>
                 <span className="ml-1.5 hidden max-w-[16rem] truncate md:inline">
                   · {[`${me.name} (you)`, ...peers.map((peer) => peer.name)].join(", ")}
                 </span>
               </DropdownMenuTrigger>
               <DropdownMenuContent side="top" align="start" className="max-h-64 overflow-y-auto">
-                {[{ clientId: 0, color: me.color, name: `${me.name} (you)` }, ...peers].map((person) => (
+                {[{ clientId: 0, color: me.color, name: `${me.name} (you)`, agent: undefined }, ...peers].map((person) => (
                   <DropdownMenuItem key={person.clientId}>
-                    <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: person.color }} />
+                    {person.agent ? (
+                      <AgentBadge kind={person.agent} className="h-4 w-4 text-[8px]" />
+                    ) : (
+                      <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: person.color }} />
+                    )}
                     {person.name}
+                    {person.agent && <span className="ml-auto pl-3 text-[10px] uppercase text-muted-foreground">AI</span>}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>

@@ -154,6 +154,50 @@ export async function signOutOnServer(everywhere: boolean): Promise<void> {
   if (!response.ok) throw new RoomError(await readError(response, "Sign-out failed."), response.status);
 }
 
+export type AgentAccess = "none" | "read" | "write";
+export type AgentKey = {
+  id: string;
+  label: string;
+  sessions: { code: string; canWrite: boolean }[];
+  createdAt: string;
+  lastUsedAt: string | null;
+  clientName: string | null;
+};
+
+/** Where AI apps connect (MCP over HTTP). */
+export const mcpUrl = () => new URL(apiUrl("/mcp"), window.location.href).toString();
+
+export async function fetchAgents(): Promise<{ agents: AgentKey[]; max: number }> {
+  const response = await apiFetch("/me/agents");
+  if (!response.ok) throw new RoomError(await readError(response, "Could not load your AI keys."), response.status);
+  return (await response.json()) as { agents: AgentKey[]; max: number };
+}
+
+/** The token is returned only here: show it once, never store it. */
+export async function createAgent(label: string): Promise<{ token: string }> {
+  const response = await apiFetch("/me/agents", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label }),
+  });
+  if (!response.ok) throw new RoomError(await readError(response, "Could not create the key."), response.status);
+  return (await response.json()) as { token: string };
+}
+
+export async function setAgentAccess(id: string, code: string, access: AgentAccess): Promise<void> {
+  const response = await apiFetch(`/me/agents/${encodeURIComponent(id)}/sessions/${encodeURIComponent(code)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ access }),
+  });
+  if (!response.ok) throw new RoomError(await readError(response, "Could not change the access."), response.status);
+}
+
+export async function removeAgent(id: string): Promise<void> {
+  const response = await apiFetch(`/me/agents/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!response.ok) throw new RoomError(await readError(response, "Could not remove the key."), response.status);
+}
+
 export type DashboardData = {
   user: AuthUser;
   maxRooms: number;
@@ -217,7 +261,9 @@ function loadIdentity() {
   return identity;
 }
 
-export type Peer = { clientId: number; name: string; color: string; typing: boolean };
+/** Which AI a member is (self-reported by its client); absent for people. */
+export type AgentKind = "claude" | "openai" | "other";
+export type Peer = { clientId: number; name: string; color: string; typing: boolean; agent?: AgentKind };
 export type RoomStatus = "loading" | "connecting" | "connected" | "disconnected" | "missing" | "error" | "locked";
 
 export interface RoomSession {
@@ -300,7 +346,8 @@ export function useRoom(code: string, getSeed: () => string, signedInName?: stri
         const name = (typeof user.name === "string" ? cleanName(user.name) : "") || "Guest";
         const color = typeof user.color === "string" && /^#[0-9a-f]{6}$/i.test(user.color) ? user.color : "#888888";
         state.user = presence(name, color);
-        next.push({ clientId, name, color, typing: state.typing === true });
+        const agent = state.agent === "claude" || state.agent === "openai" || state.agent === "other" ? state.agent : undefined;
+        next.push({ clientId, name, color, typing: state.typing === true, agent });
       });
       setPeers(next);
     };
