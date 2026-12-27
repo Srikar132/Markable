@@ -694,15 +694,19 @@ app.post("/api/auth/google", async (request, response) => {
 // Sign out: revoke this login (or every login of the account) on the server.
 app.post("/api/auth/logout", async (request, response) => {
   const token = readCookie(request.headers.cookie, sessionCookie);
-  const everywhere = request.body?.everywhere === true;
-  // Signing out of this device must drop the cookie even if the database fails. "Everywhere" keeps it, to retry.
-  if (!everywhere) setCookie(response, sessionCookie, "", 0);
-  const session = await readSession(token);
-  if (token && session) {
-    if (everywhere) await sessions.deleteMany({ sub: session.sub });
-    else await sessions.deleteOne({ _id: hashToken(token) });
+  // The cookie is cleared only once the database has dropped the login, so a failed request can be retried.
+  if (request.body?.everywhere === true) {
+    const session = await readSession(token);
+    if (!session) {
+      setCookie(response, sessionCookie, "", 0);
+      response.status(401).json({ error: "Sign in again to sign out of all devices." });
+      return;
+    }
+    await sessions.deleteMany({ sub: session.sub });
+  } else if (token) {
+    await sessions.deleteOne({ _id: hashToken(token) });
   }
-  if (everywhere) setCookie(response, sessionCookie, "", 0);
+  setCookie(response, sessionCookie, "", 0);
   response.json({ ok: true });
 });
 

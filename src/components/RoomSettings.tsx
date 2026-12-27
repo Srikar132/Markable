@@ -76,7 +76,7 @@ const RoomSettings = ({ roomCode, onPasswordChange }: { roomCode: string; onPass
       setMessage(done);
       return true;
     } catch (e) {
-      if (e instanceof RoomError && e.status === 401 && user) {
+      if (e instanceof RoomError && e.reason === "google_required" && user) {
         // The login expired: forget it so the sign-in prompt comes back, and retry after signing in again.
         sessionExpired();
         setPending(patch);

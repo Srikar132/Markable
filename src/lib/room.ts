@@ -50,7 +50,8 @@ const readError = async (response: Response, fallback: string) => {
 export const normalizeCode = (value: string) => value.trim().toLowerCase().replace(/\s+/g, "-");
 
 export class RoomError extends Error {
-  constructor(message: string, readonly status: number) {
+  /** `reason` is the server's machine-readable `code`, when it sends one. */
+  constructor(message: string, readonly status: number, readonly reason?: string) {
     super(message);
   }
 }
@@ -123,7 +124,10 @@ export async function updateRoomSettings(code: string, patch: RoomSettingsPatch)
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
   });
-  if (!response.ok) throw new RoomError(await readError(response, "Could not save the settings."), response.status);
+  if (!response.ok) {
+    const body = (await response.clone().json().catch(() => null)) as { code?: string } | null;
+    throw new RoomError(await readError(response, "Could not save the settings."), response.status, body?.code);
+  }
   return (await response.json()) as RoomSettingsResult;
 }
 

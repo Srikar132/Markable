@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Coffee } from "lucide-react";
 import SignInDialog from "@/components/SignInDialog";
 import { AuthContext, type AuthContextValue } from "@/lib/auth";
-import { signInWithGoogle, signOutOnServer } from "@/lib/room";
+import { RoomError, signInWithGoogle, signOutOnServer } from "@/lib/room";
 import { loadUser, saveUser, type AuthUser } from "@/lib/session";
 import { useToast } from "@/lib/toast";
 
@@ -37,7 +37,14 @@ const AuthProvider = ({ children }: { children: ReactNode }) => {
       // Only the server can remove the HttpOnly cookie, so a failed request leaves this device signed in.
       try {
         await signOutOnServer(everywhere);
-      } catch {
+      } catch (e) {
+        if (e instanceof RoomError && e.status === 401) {
+          // The login had already ended, so nothing was revoked on other devices.
+          saveUser(null);
+          setUser(null);
+          toast({ title: "Not signed out everywhere", description: e.message });
+          return;
+        }
         toast({ title: "Sign-out failed", description: "You're still signed in. Check your connection and try again." });
         return;
       }

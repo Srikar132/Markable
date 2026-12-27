@@ -172,7 +172,8 @@ const EditorWorkspace = ({ roomCode }: { roomCode: string }) => {
   const { session, status, error, peers, me, created, unlock, reconnect } = useRoom(
     roomCode,
     () => localStorage.getItem("MARKDOWN") ?? markDownGuide,
-    user?.name,
+    // Accounts without a name fall back to the email address, which other people must not see.
+    user && user.name !== user.email ? user.name : undefined,
   );
   const { files, addFile, renameFile, deleteFile } = useFiles(session);
   const [searchParams, setSearchParams] = useSearchParams();
