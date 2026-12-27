@@ -154,7 +154,7 @@ const AccountPage = () => {
                 onClick={() => void signOut(true)}
                 className="mt-4 text-sm text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
               >
-                Sign out of all devices
+                Sign out of all devices and remove AI keys
               </button>
             </section>
 

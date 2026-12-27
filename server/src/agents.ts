@@ -31,7 +31,6 @@ interface LiveRoom {
   code: string;
   doc: Y.Doc;
   awareness: awarenessProtocol.Awareness;
-  closeTimer: NodeJS.Timeout | null;
   bytes: number;
 }
 
@@ -40,10 +39,10 @@ interface Dependencies<Room extends LiveRoom> {
   /** The Google account behind the request's login cookie, or null. */
   viewer: (request: Request) => Promise<{ sub: string } | null>;
   ownsRoom: (code: string, sub: string) => Promise<boolean>;
-  getRoom: (code: string) => Promise<Room | null>;
+  /** Loads the room and keeps it in memory until `done` is called. */
+  holdRoom: (code: string) => Promise<{ room: Room; done: () => void } | null>;
   liveRoom: (code: string) => Room | undefined;
   persist: (room: Room) => Promise<void>;
-  releaseIfEmpty: (room: Room) => void;
   takeAttempt: (ip: string) => (() => void) | null;
   limits: { chars: number; bytes: number };
 }
@@ -82,7 +81,9 @@ const listFiles = (doc: Y.Doc) => {
   const seen = new Set<string>();
   const used = new Set<string>();
   const files: { id: string; name: string }[] = [];
+  // Anyone with the session code can write this list, so the work done on it is capped.
   for (const id of order.toArray()) {
+    if (files.length >= maxFiles) break;
     if (seen.has(id) || !names.has(id)) continue;
     seen.add(id);
     const base = cleanFileName(String(names.get(id) ?? "")) || "untitled";
@@ -310,13 +311,9 @@ export function registerAgents<Room extends LiveRoom>(app: Express, deps: Depend
     // Same answer for "not ticked" and "no such session". The session must still belong to the key's owner.
     if (!grant || !(await deps.ownsRoom(code, agent.ownerSub))) throw new ToolError("Not a session this key can open. Use list_sessions.");
     if (writes && !grant.canWrite) throw new ToolError("This session is read-only for you.");
-    const room = await deps.getRoom(code);
-    if (!room) throw new ToolError("The session no longer exists.");
-    // Keep the room loaded while it is used; releaseIfEmpty below starts a fresh idle timer.
-    if (room.closeTimer) {
-      clearTimeout(room.closeTimer);
-      room.closeTimer = null;
-    }
+    const held = await deps.holdRoom(code);
+    if (!held) throw new ToolError("The session no longer exists.");
+    const { room } = held;
     try {
       const { doc } = room;
       const files = listFiles(doc);
@@ -389,7 +386,7 @@ export function registerAgents<Room extends LiveRoom>(app: Express, deps: Depend
       if (writes) await deps.persist(room);
       return result;
     } finally {
-      deps.releaseIfEmpty(room);
+      held.done();
     }
   };
 
@@ -466,9 +463,16 @@ export function registerAgents<Room extends LiveRoom>(app: Express, deps: Depend
     response.sendStatus(405);
   });
 
-  /** Drops a session from every key (it stopped being permanent). */
-  return async (room: string) => {
-    for (const agent of await agents.find({ "grants.room": room }).toArray()) leave(agent.id, room);
-    await agents.updateMany({ "grants.room": room }, { $pull: { grants: { room } } });
+  return {
+    /** Drops a session from every key (it stopped being permanent). */
+    dropRoom: async (room: string) => {
+      for (const agent of await agents.find({ "grants.room": room }).toArray()) leave(agent.id, room);
+      await agents.updateMany({ "grants.room": room }, { $pull: { grants: { room } } });
+    },
+    /** Removes all of an account's keys ("sign out of all devices"). */
+    revokeAll: async (ownerSub: string) => {
+      for (const agent of await agents.find({ ownerSub }).toArray()) leave(agent.id);
+      await agents.deleteMany({ ownerSub });
+    },
   };
 }

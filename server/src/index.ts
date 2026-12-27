@@ -249,6 +249,8 @@ interface Room {
   passwordHash: string | undefined;
   saveTimer: NodeJS.Timeout | null;
   closeTimer: NodeJS.Timeout | null;
+  /** Server-side work (AI calls) using the room without a WebSocket; it is not unloaded meanwhile. */
+  holds: number;
   /** Encoded state size: exact after load/persist, plus the real size of every update applied since. */
   bytes: number;
 }
@@ -327,6 +329,7 @@ const hydrate = (code: string, state: Uint8Array, meta: Pick<Room, "ttlDays" | "
     passwordHash: meta.passwordHash,
     saveTimer: null,
     closeTimer: null,
+    holds: 0,
     bytes: state.byteLength,
   };
 
@@ -382,22 +385,42 @@ const getRoom = (code: string): Promise<Room | null> => {
   return promise;
 };
 
+const inUse = (room: Room) => room.conns.size > 0 || room.holds > 0;
+
 const releaseIfEmpty = (room: Room) => {
-  if (room.conns.size > 0 || room.closeTimer) return;
+  if (inUse(room) || room.closeTimer) return;
   // Keep an idle room in memory briefly so quick reconnects are instant.
   room.closeTimer = setTimeout(() => {
     room.closeTimer = null;
-    if (room.conns.size > 0) return;
+    if (inUse(room)) return;
     persist(room)
       .catch((error) => console.error("Persisting room failed:", error))
       .finally(() => {
-        if (room.conns.size === 0) {
+        // Someone may have come and gone during the save: then a newer timer owns the room.
+        if (!inUse(room) && !room.closeTimer && liveRooms.get(room.code) === room) {
           liveRooms.delete(room.code);
           room.awareness.destroy();
           room.doc.destroy();
         }
       });
   }, 30_000);
+};
+
+/** Loads a room and keeps it in memory until `done` is called. Null when it does not exist. */
+const holdRoom = async (code: string) => {
+  let room = await getRoom(code);
+  // It can be unloaded between loading and this line running; then load it again.
+  while (room && liveRooms.get(code) !== room) room = await getRoom(code);
+  if (!room) return null;
+  const held = room;
+  held.holds += 1;
+  return {
+    room: held,
+    done: () => {
+      held.holds -= 1;
+      releaseIfEmpty(held);
+    },
+  };
 };
 
 // ───────────────────────── REST: create / check a code ─────────────────────────
@@ -643,7 +666,7 @@ app.patch("/api/rooms/:code/settings", async (request, response) => {
   }
 
   // AI connections belong to a permanent room and its owner: they end with it.
-  if (stored.ownerSub && !ownerSub) await removeAgents(code);
+  if (stored.ownerSub && !ownerSub) await aiAccess.dropRoom(code);
 
   // A room may have been loaded from MongoDB while we were hashing/writing, from data older than this change:
   // wait for any load in flight, then apply the change to whatever is live now.
@@ -706,6 +729,9 @@ app.post("/api/auth/logout", async (request, response) => {
       response.status(401).json({ error: "Sign in again to sign out of all devices." });
       return;
     }
+    // AI keys are another way into the account's sessions, so "everywhere" ends them too (before the logins,
+    // so that a failure here can still be retried).
+    await aiAccess.revokeAll(session.sub);
     await sessions.deleteMany({ sub: session.sub });
   } else if (token) {
     await sessions.deleteOne({ _id: hashToken(token) });
@@ -740,14 +766,13 @@ app.get("/api/me", async (request, response) => {
 
 // AI assistants over MCP, for permanent rooms only.
 const agentConnections = mongo.db(process.env.MONGODB_DB ?? "markable").collection<AgentDocument>("agents");
-const removeAgents = registerAgents<Room>(app, {
+const aiAccess = registerAgents<Room>(app, {
   agents: agentConnections,
   viewer: (request) => readSession(readCookie(request.headers.cookie, sessionCookie)),
   ownsRoom: async (code, sub) => validCode(code) && Boolean(await rooms.findOne({ _id: code, ownerSub: sub }, { projection: { _id: 1 } })),
-  getRoom,
+  holdRoom,
   liveRoom: (code) => liveRooms.get(code),
   persist,
-  releaseIfEmpty,
   takeAttempt,
   limits: { chars: maxDocChars, bytes: softStateBytes },
 });

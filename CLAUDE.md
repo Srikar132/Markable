@@ -94,7 +94,8 @@ Storage rules:
 - AI over MCP (`server/src/agents.ts`): `POST /api/mcp` (Streamable HTTP, JSON replies, no SDK), bearer key, collection
   `markable.agents` (key hash only). One key per AI app, made on the account page (`/api/me/agents`, max 5); the owner
   chooses there which permanent sessions it may read or edit (`PUT /api/me/agents/:id/sessions/:code`, never through
-  MCP). A session is dropped from all keys when it stops being permanent. Tools take `session`; `list_sessions` shows
+  MCP). A session is dropped from all keys when it stops being permanent;
+  "sign out of all devices" deletes the keys. Tools take `session`; `list_sessions` shows
   only chosen ones. Assistants show in awareness with an `agent` field where they are working. ChatGPT web needs OAuth,
   which is not implemented.
 

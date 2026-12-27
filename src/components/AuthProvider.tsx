@@ -52,7 +52,7 @@ const AuthProvider = ({ children }: { children: ReactNode }) => {
       setUser(null);
       toast({
         title: "Signed out",
-        description: everywhere ? "Signed out of every device." : "See you next time.",
+        description: everywhere ? "Signed out of every device. AI keys removed." : "See you next time.",
       });
     },
     [toast],
